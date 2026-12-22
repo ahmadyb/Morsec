@@ -17,8 +17,8 @@ import app.morsecode.core.transfer.integrity.Sha256Accumulator
 import app.morsecode.core.transfer.model.TransferFileDescriptor
 import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.core.transfer.protocol.FrameCodec
-import app.morsecode.core.transfer.protocol.FrameDecodeResult
 import app.morsecode.core.transfer.protocol.FrameType
+import app.morsecode.core.transfer.protocol.TransferFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 
@@ -190,21 +190,20 @@ internal class MemoryDestination(private val trace: MutableList<String>) : Singl
 }
 
 internal class MemoryTransport(private val label: String, private val trace: MutableList<String>) : SingleFileTransport {
-    val frames = ArrayDeque<ByteArray>()
+    val frames = ArrayDeque<TransferFrame>()
     var onSend: (FrameType) -> FaultMode? = { null }
     var callback: (() -> Unit)? = null
-    override fun send(frame: ByteArray): PortResult<Unit> {
-        val decoded = FrameCodec.decodeSingle(frame) as FrameDecodeResult.Success
-        val type = decoded.frame.type
+    override fun send(frame: TransferFrame): PortResult<Unit> {
+        val type = frame.type
         trace += "$label.send.$type"
         callback?.invoke()
         return when (onSend(type)) {
             FaultMode.FAIL -> PortResult.Failed(TransferError.TransportDisconnected("private transport"))
             FaultMode.CANCEL -> PortResult.Cancelled
             FaultMode.UNKNOWN_BEFORE -> PortResult.Indeterminate
-            FaultMode.UNKNOWN_AFTER -> { frames.addLast(frame.copyOf()); PortResult.Indeterminate }
+            FaultMode.UNKNOWN_AFTER -> { frames.addLast(frame.copy(payload = frame.payload.copyOf())); PortResult.Indeterminate }
             FaultMode.THROW -> throw IllegalStateException("private transport exception")
-            null -> { frames.addLast(frame.copyOf()); PortResult.Success(Unit) }
+            null -> { frames.addLast(frame.copy(payload = frame.payload.copyOf())); PortResult.Success(Unit) }
         }
     }
 }
@@ -277,10 +276,10 @@ internal class RuntimePair(content: ByteArray, sourceBytes: ByteArray = content,
     fun deliverToReceiver(expected: FrameType): SingleFileResult = receiver.receive(take(senderTransport, expected))
     fun deliverToSender(expected: FrameType): SingleFileResult = sender.receive(take(receiverTransport, expected))
 
-    fun take(transport: MemoryTransport, expected: FrameType): ByteArray {
+    fun take(transport: MemoryTransport, expected: FrameType): TransferFrame {
         assertTrue("missing $expected in ${trace.joinToString()}", transport.frames.isNotEmpty())
         val frame = transport.frames.removeFirst()
-        assertEquals(expected, (FrameCodec.decodeSingle(frame) as FrameDecodeResult.Success).frame.type)
+        assertEquals(expected, frame.type)
         return frame
     }
 }

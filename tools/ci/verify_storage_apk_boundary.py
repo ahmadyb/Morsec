@@ -18,6 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDER = "app.morsecode.core.storage.transfer.Slice4sTestProvider"
 AUTHORITY = "app.morsecode.core.storage.test.slice4s.provider"
+COMPOSITION_PROVIDER = "app.morsecode.transport.lan.security.Slice4bTestProvider"
+COMPOSITION_AUTHORITY = "app.morsecode.core.storage.test.slice4b.provider"
 FORBIDDEN_DEX = (
     b"Slice4sTestProvider",
     b"Slice4sProviderControls",
@@ -25,6 +27,8 @@ FORBIDDEN_DEX = (
     b"SingleFileTypedReaderRuntimeTest",
     b"TestTypedSource",
     b"TestApprovalInteraction",
+    b"Slice4b",
+    COMPOSITION_AUTHORITY.encode(),
 )
 
 
@@ -62,20 +66,27 @@ def false_attribute(block: str, name: str) -> bool:
     ))
 
 
-def validate_manifests(test_manifest: str, production_manifest: str) -> None:
-    if PROVIDER in production_manifest or AUTHORITY in production_manifest:
+def validate_manifests(
+    test_manifest: str,
+    production_manifest: str,
+    provider_name: str = PROVIDER,
+    authority: str = AUTHORITY,
+) -> None:
+    if provider_name in production_manifest or authority in production_manifest:
         raise BoundaryError("test provider appears in the production APK manifest")
     matches = [
         block for block in provider_blocks(test_manifest)
-        if string_attribute(block, "name") == PROVIDER or string_attribute(block, "authorities") == AUTHORITY
+        if string_attribute(block, "name") == provider_name or string_attribute(block, "authorities") == authority
     ]
     if len(matches) != 1:
         raise BoundaryError("test APK must contain exactly one matching test provider")
     provider = matches[0]
-    if string_attribute(provider, "name") != PROVIDER or string_attribute(provider, "authorities") != AUTHORITY:
+    if string_attribute(provider, "name") != provider_name or string_attribute(provider, "authorities") != authority:
         raise BoundaryError("test provider class or unique authority differs")
     if not false_attribute(provider, "exported") or not false_attribute(provider, "grantUriPermissions"):
         raise BoundaryError("test provider must explicitly deny export and URI grants")
+    if not false_attribute(provider, "multiprocess"):
+        raise BoundaryError("test provider must explicitly deny multiprocess use")
 
 
 def dex_bytes(apk: Path) -> bytes:
@@ -89,9 +100,13 @@ def dex_bytes(apk: Path) -> bytes:
         raise BoundaryError(f"{apk}: unreadable APK: {exc}") from exc
 
 
-def validate_dex(test_dex: bytes, production_dex: bytes) -> None:
-    if b"Slice4sTestProvider" not in test_dex or b"Slice4sProviderControls" not in test_dex:
-        raise BoundaryError("test APK lacks the provider or its deterministic controls")
+def validate_dex(
+    test_dex: bytes,
+    production_dex: bytes,
+    required: tuple[bytes, ...] = (b"Slice4sTestProvider", b"Slice4sProviderControls"),
+) -> None:
+    if any(marker not in test_dex for marker in required):
+        raise BoundaryError("test APK lacks required test provider, controls or composition code")
     leaked = [marker.decode() for marker in FORBIDDEN_DEX if marker in production_dex]
     if leaked:
         raise BoundaryError("test-only code or authority in production dex: " + ", ".join(leaked))
@@ -121,13 +136,24 @@ def main() -> int:
     args = parser.parse_args()
     try:
         test_apk = only_apk("core-storage/build/outputs/apk/androidTest/debug/*.apk")
+        composition_apk = only_apk("transport-lan/build/outputs/apk/androidTest/debug/*.apk")
         app_apk = only_apk("app/build/outputs/apk/debug/*.apk")
-        validate_manifests(aapt_manifest(args.aapt, test_apk), aapt_manifest(args.aapt, app_apk))
-        validate_dex(dex_bytes(test_apk), dex_bytes(app_apk))
+        production_manifest = aapt_manifest(args.aapt, app_apk)
+        production_dex = dex_bytes(app_apk)
+        validate_manifests(aapt_manifest(args.aapt, test_apk), production_manifest)
+        validate_dex(dex_bytes(test_apk), production_dex)
+        validate_manifests(
+            aapt_manifest(args.aapt, composition_apk), production_manifest,
+            COMPOSITION_PROVIDER, COMPOSITION_AUTHORITY,
+        )
+        validate_dex(
+            dex_bytes(composition_apk), production_dex,
+            (b"Slice4bTestProvider", b"Slice4bProviderControls", b"Slice4bComposition", b"Slice4bDestinationPort"),
+        )
     except BoundaryError as exc:
         print(f"::error title=storage test APK boundary::{exc}")
         return 1
-    print("::notice title=storage test APK boundary::test provider is private in the built test manifest; provider, fault controls and test reader/approval markers are absent from production dex and manifest")
+    print("::notice title=storage test APK boundary::both test providers are private in their built manifests; provider, fault controls and composition markers are absent from production dex and manifest")
     return 0
 
 

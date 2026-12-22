@@ -48,6 +48,13 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 
+    // The inert 4B composition is compiled only into the JVM and device tests.
+    // It is not a main, debug, release, or published test-fixture source set.
+    sourceSets {
+        getByName("test").java.srcDir("src/sharedTest/kotlin")
+        getByName("androidTest").java.srcDir("src/sharedTest/kotlin")
+    }
+
     packaging {
         resources {
             // Bouncy Castle publishes identical license resources in several jars;
@@ -79,7 +86,12 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(project(":core-storage"))
+    testImplementation(project(":core-data"))
 
+    androidTestImplementation(project(":core-storage"))
+    androidTestImplementation(project(":core-data"))
+    androidTestImplementation(libs.room.runtime)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)

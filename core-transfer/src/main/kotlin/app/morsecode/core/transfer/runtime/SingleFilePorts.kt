@@ -5,6 +5,7 @@ import app.morsecode.core.transfer.error.TransferError
 import app.morsecode.core.transfer.identity.ConfirmedOffset
 import app.morsecode.core.transfer.identity.TransferId
 import app.morsecode.core.transfer.model.TransferSnapshot
+import app.morsecode.core.transfer.protocol.TransferFrame
 
 /**
  * The result of a synchronous operation owned by an inert runtime port.
@@ -34,8 +35,8 @@ public sealed interface RuntimeReadResult {
 }
 
 /**
- * One serial read owner. A real source bridge, if added in a later slice, must
- * delegate to core-storage's TypedSourceReader, not to a raw SourceHandle.
+ * One serial read owner. A storage source bridge must delegate to core-storage's
+ * TypedSourceReader, not to a raw SourceHandle; the current bridge is test-only.
  * A positive request must return a positive count, EOF, cancellation, or a typed failure.
  */
 public interface RuntimeTypedReader {
@@ -77,9 +78,9 @@ public interface SingleFileSnapshotStore {
     public fun saveCheckpoint(transferId: TransferId, offset: ConfirmedOffset): PortResult<Unit>
 }
 
-/** Encoded MSC1 frames are queued in order. A port must not call back reentrantly. */
+/** Typed frames are sent in order. A port must not call back reentrantly or retain payload buffers. */
 public interface SingleFileTransport {
-    public fun send(frame: ByteArray): PortResult<Unit>
+    public fun send(frame: TransferFrame): PortResult<Unit>
 }
 
 /** An inert observer, not a production UI or queue. It must not call back reentrantly. */

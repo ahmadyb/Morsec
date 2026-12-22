@@ -64,6 +64,9 @@ class EvidenceGateTest(unittest.TestCase):
         self.write("ci-logs/63-api23-storage-observations.log", "".join(
             f"I/Morsec4S( 1234): {marker}\n" for marker in gate.API23_STORAGE_MARKERS
         ))
+        self.write("ci-logs/64-api23-composition-observations.log", "".join(
+            f"I/Morsec4B( 1234): {marker}\n" for marker in gate.API23_COMPOSITION_MARKERS
+        ))
 
     def test_green_jvm_reports_every_source_method(self) -> None:
         self.source(methods=("passes", "another case"))
@@ -282,6 +285,22 @@ class EvidenceGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.EvidenceError, "storage observation missing"):
             self.check_all_api_modules()
 
+    def test_api23_requires_each_tagged_composition_observation(self) -> None:
+        self.all_api_modules()
+        observations = self.root / "ci-logs/64-api23-composition-observations.log"
+        original = observations.read_text(encoding="utf-8")
+        for marker in gate.API23_COMPOSITION_MARKERS:
+            with self.subTest(marker=marker):
+                observations.write_text(original.replace(marker, "missing"), encoding="utf-8")
+                with self.assertRaisesRegex(gate.EvidenceError, "composition observation missing"):
+                    self.check_all_api_modules()
+        observations.write_text(original.replace("I/Morsec4B", "I/OtherTag"), encoding="utf-8")
+        with self.assertRaisesRegex(gate.EvidenceError, "composition observation missing"):
+            self.check_all_api_modules()
+        observations.unlink()
+        with self.assertRaisesRegex(gate.EvidenceError, "observations missing"):
+            self.check_all_api_modules()
+
     def test_api23_storage_skip_or_absent_source_never_passes_on_transport_results(self) -> None:
         self.all_api_modules()
         report = self.root / "core-storage/build/outputs/androidTest-results/connected/debug/TEST-device.xml"
@@ -306,7 +325,7 @@ class EvidenceGateTest(unittest.TestCase):
         self.assertTrue(gate.API23_REQUIRED_MODULES.issubset(device))
         for (module, classname), floor in gate.API23_FLOORS.items():
             self.assertGreaterEqual(sum(cls == classname for cls, _ in device[module]), floor)
-        self.assertEqual(97, sum(gate.API23_FLOORS.values()))
+        self.assertEqual(106, sum(gate.API23_FLOORS.values()))
 
 
 def make_xml(cases: list[tuple[str, str]]) -> str:

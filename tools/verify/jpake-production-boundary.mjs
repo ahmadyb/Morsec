@@ -1034,9 +1034,11 @@ function coreTransferUsesAndroidStorage(text) {
   return /android[.]net[.]Uri|android[.]content[.]ContentResolver|android[.]os[.]ParcelFileDescriptor|java[.]io[.]File|androidx[.]room/.test(text);
 }
 
-/** The transport module must not depend on the storage module, not even in tests. */
+/** Only the exact test configurations may depend on storage for inert 4B composition. */
 function transportBuildDependsOnStorage(text) {
-  return /project\(":core-storage"\)|project\(':core-storage'\)/.test(text);
+  const approvedTestLines = /^\s*(?:testImplementation|androidTestImplementation)\(project\(["']:core-storage["']\)\)\s*$/gm;
+  const withoutTests = text.replace(approvedTestLines, '');
+  return /project\(\s*["']:core-storage["']\s*\)/.test(withoutTests);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1381,6 +1383,12 @@ function selfTest() {
   check('self-test: a transport build without storage passes', !transportBuildDependsOnStorage('api(project(":core-transfer"))\n'));
   check('self-test: a transport build depending on storage is caught',
     transportBuildDependsOnStorage('api(project(":core-storage"))\n'));
+  check('self-test: only the two test storage configurations are permitted',
+    !transportBuildDependsOnStorage('testImplementation(project(":core-storage"))\nandroidTestImplementation(project(":core-storage"))\n'));
+  check('self-test: production storage cannot hide beside an approved test dependency',
+    transportBuildDependsOnStorage('testImplementation(project(":core-storage"))\nimplementation(project(":core-storage"))\n'));
+  check('self-test: debug or custom storage configurations remain forbidden',
+    transportBuildDependsOnStorage('debugImplementation(project(":core-storage"))\n'));
 
   // Slice 3 hardening: mutate the actual guarded files in memory, not just toy snippets.
   const fingerprintSource = readFileSync(join(ROOT, STORAGE_FINGERPRINT_PATH), 'utf8');
@@ -2200,7 +2208,7 @@ function verify() {
 
   const transportBuild = readFileSync(join(ROOT, 'transport-lan', 'build.gradle.kts'), 'utf8');
   check(
-    'the transport module does not depend on the storage module',
+    'the transport module has no production dependency on storage',
     !transportBuildDependsOnStorage(transportBuild),
   );
 

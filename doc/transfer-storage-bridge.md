@@ -348,10 +348,11 @@ is deliberately injected; this does **not** demonstrate taking or revoking a per
 The declared-length check above is an explicit caller of `DestinationVerifier`; the destination
 session's own `verify` hashes its current frontier and is not, by itself, a declared-length gate.
 The digest mismatch independently prevents this particular short source from being committed. A
-future real composition must enforce both the confirmed declared length and the expected digest;
-these separate tests are not evidence that one is wired today. Android may keep an already-open
-descriptor usable after revocation, and behavior of external providers may differ from this controlled
-provider. Existing JVM tests additionally exercise cancellation and typed exception classification.
+real composition must enforce both the confirmed declared length and the expected digest; the
+separate Slice 4S tests are not evidence that one is wired. Slice 4B adds those checks in a test-only
+composition, not a production bridge. Android may keep an already-open descriptor usable after
+revocation, and behavior of external providers may differ from this controlled provider. Existing JVM
+tests additionally exercise cancellation and typed exception classification.
 
 **Durability limit:** the only device claim is successful invocation of the specified force/sync,
 closing the descriptor, and reopening to observe the expected bytes and length. Neither this nor the
@@ -369,25 +370,30 @@ source adapter → typed reader → bounded chunk buffer → destination adapter
                             → expected digest verification → commit
 ```
 
-There is no socket in this path, no payload framing record, and no interpretation of transfer
-frames. Those belong to Slice 4. The composition is a test fixture, not a runtime, and no app entry point references
-it. Storage adapters reference no payload framing, no socket, no TLS, no PAKE and no payload
-authority; the multiplexer references no storage type; and no production code composes storage with
-transport. Those are asserted as absence checks by `tools/verify/jpake-production-boundary.mjs`,
-each with a mutation test proving the predicate can fail.
+The Slice 3 fixture has no socket, payload record or frame interpretation. The later Slice 4B
+composition, described in [the transfer protocol](transfer-protocol.md#20-authenticated-single-file-composition-slice-4b-test-only),
+combines those components only in test sources; no app entry point references it. Storage adapters
+reference no payload framing, socket, TLS, PAKE or payload authority; the multiplexer references no
+storage type; and no production code composes storage with transport. Those are asserted as absence
+checks by `tools/verify/jpake-production-boundary.mjs`, each with a mutation test proving the
+predicate can fail.
+
+Slice 4B's receiver reserves an app-private partial exclusively, checks the declared length and whole
+file digest, and does not acknowledge until a supported flush and snapshot checkpoint succeed. A store
+failure can be ambiguous, so a partial is retained once checkpoint persistence may have occurred.
+The test publisher renames a private file; it does not run the SAF destination commit coordinator. Its
+controlled SAF source uses the real resolver but an injected grant decision. A successful exact-SHA
+API-23 CI run is needed before claiming the proposed device scenarios passed, and even then it does
+not demonstrate arbitrary-provider durability, persisted SAF grants, power-loss safety or restart
+reconciliation.
 
 ## Status
 
-Until this hardening revision passes its exact-SHA gate, the status is:
+The historical Slice 3 hardening checkpoint passed exact-SHA CI at
+`7bc0199542010ebe18e97337bc3bc218c5b22f92` (run `44196281256`). That result does not establish a
+pass for later revisions. Slice 4B is experimental and test-only; its own result requires the exact
+committed SHA to pass the full CI and evidence gates.
 
-`PAYLOAD SLICE 3 HARDENING REQUIRED — PAYLOAD DISABLED`
-
-The hardening gate requires the exact committed revision to pass the complete CI, verifier, schema and
-repository-state checks. A previous green checkpoint does not satisfy that gate for later edits. Only
-when the exact revision passes may its verified result be reported as:
-
-`PAYLOAD SLICE 3 COMPLETE — STORAGE BRIDGE HARDENED, PAYLOAD DISABLED`
-
-This conditional statement is not CI evidence. `CURRENT_MILESTONE` remains 2, `TRANSFER_ENGINE` remains
-unavailable, the payload gate is unconditional, and this slice adds no service, worker, notification,
-UI or Room change.
+`CURRENT_MILESTONE` remains 2, `TRANSFER_ENGINE` remains unavailable, and the payload gate refuses
+unconditionally. These test-only compositions add no production service, worker, notification, UI or
+Room schema change.

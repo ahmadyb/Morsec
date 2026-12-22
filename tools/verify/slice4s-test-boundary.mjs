@@ -31,8 +31,9 @@ const P = {
   apkFixtures: 'tools/ci/test_storage_apk_boundary.py',
 };
 const PIN = {
-  // All 327 production source/build files as independently hashed from 4A SHA f1f532c.
-  production: 'de2a40154c3a948593a2a498ef4e157e19399b8bfb4569a91a41aeecdfd27588',
+  // 4B changes the two inert runtime files and test-only transport build
+  // configuration. All production source/build files remain fingerprinted.
+  production: 'd6285c27e90459784e2a85775d08aa3dfd177af9fdc9425e1342d335079c8008',
   gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
   readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
@@ -58,8 +59,9 @@ function collect() {
 function text(files, path) { return files.get(path)?.toString('utf8') ?? ''; }
 function sha(value) { return createHash('sha256').update(value).digest('hex'); }
 function productionPath(path) {
-  // Only these two exact source sets are test-only. A newly added variant,
-  // shared test fixture, debug source set or build script is protected too.
+  // 4B adds one exact shared test source set to transport-lan. No other
+  // variant, debug source set, test fixture or build script is exempt.
+  if (path.startsWith('transport-lan/src/sharedTest/')) return false;
   const source = /(?:^|\/)src\/([^/]+)\//.exec(path);
   if (source && !['test', 'androidTest'].includes(source[1])) return true;
   return /(?:^|\/)(?:build|settings)\.gradle(?:\.kts)?$/.test(path) ||
@@ -151,7 +153,7 @@ function deviceCi(files) {
 const rules = [
   ['one private, non-granting test provider with a unique authority', privateTestManifest],
   ['provider, controls, test reader and approval fixtures are isolated from production', providerAndFaultIsolation],
-  ['all production sources/builds unchanged; runtime has no real multiplexer or callers', unchangedAndInert],
+  ['reviewed production fingerprint holds; runtime has no production multiplexer or callers', unchangedAndInert],
   ['payload gate/readiness and exactly Room v1/v2 remain unchanged', closedGateAndSchemas],
   ['real API-23 framework, descriptor, Room and reopened-file tests are present', frameworkEvidenceSources],
   ['CI runs APK boundary fixtures, all three device tasks and per-method evidence', deviceCi],

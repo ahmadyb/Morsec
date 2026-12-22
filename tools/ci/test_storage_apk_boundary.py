@@ -17,6 +17,7 @@ TEST_MANIFEST = f'''N: android=http://schemas.android.com/apk/res/android
         A: android:authorities(0x01010018)="{gate.AUTHORITY}" (Raw: "{gate.AUTHORITY}")
         A: android:exported(0x01010010)=(type 0x12)0x0
         A: android:grantUriPermissions(0x0101001b)=(type 0x12)0x0
+        A: android:multiprocess(0x0101000e)=(type 0x12)0x0
       E: activity (line=10)
 '''
 PRODUCTION_MANIFEST = '''  E: manifest (line=1)
@@ -33,7 +34,7 @@ class StorageApkBoundaryTest(unittest.TestCase):
         gate.validate_dex(b"Slice4sTestProvider Slice4sProviderControls", b"ordinary application dex")
 
     def test_exported_or_uri_granting_provider_is_rejected(self) -> None:
-        for attribute in ("exported", "grantUriPermissions"):
+        for attribute in ("exported", "grantUriPermissions", "multiprocess"):
             with self.subTest(attribute=attribute):
                 before = f"android:{attribute}"
                 lines = TEST_MANIFEST.splitlines()
@@ -62,6 +63,26 @@ class StorageApkBoundaryTest(unittest.TestCase):
         for marker in gate.FORBIDDEN_DEX:
             with self.subTest(marker=marker), self.assertRaises(gate.BoundaryError):
                 gate.validate_dex(b"Slice4sTestProvider Slice4sProviderControls", b"ordinary " + marker)
+
+    def test_composition_provider_and_test_only_code_are_required_and_isolated(self) -> None:
+        manifest = TEST_MANIFEST.replace(gate.PROVIDER, gate.COMPOSITION_PROVIDER).replace(
+            gate.AUTHORITY, gate.COMPOSITION_AUTHORITY,
+        )
+        required = (b"Slice4bTestProvider", b"Slice4bProviderControls", b"Slice4bComposition", b"Slice4bDestinationPort")
+        test_dex = b" ".join(required)
+        gate.validate_manifests(manifest, PRODUCTION_MANIFEST, gate.COMPOSITION_PROVIDER, gate.COMPOSITION_AUTHORITY)
+        gate.validate_dex(test_dex, b"ordinary", required)
+        for marker in required:
+            with self.subTest(marker=marker), self.assertRaises(gate.BoundaryError):
+                gate.validate_dex(test_dex.replace(marker, b""), b"ordinary", required)
+        for marker in (gate.COMPOSITION_PROVIDER, gate.COMPOSITION_AUTHORITY):
+            with self.subTest(marker=marker), self.assertRaises(gate.BoundaryError):
+                gate.validate_manifests(manifest, PRODUCTION_MANIFEST + marker, gate.COMPOSITION_PROVIDER, gate.COMPOSITION_AUTHORITY)
+        with self.assertRaises(gate.BoundaryError):
+            gate.validate_dex(test_dex, b"ordinary Slice4bComposition", required)
+        with self.assertRaises(gate.BoundaryError):
+            gate.validate_manifests(manifest.replace("android:exported(0x01010010)=(type 0x12)0x0", ""),
+                                    PRODUCTION_MANIFEST, gate.COMPOSITION_PROVIDER, gate.COMPOSITION_AUTHORITY)
 
     def test_missing_test_code_or_missing_dex_cannot_pass(self) -> None:
         for test_dex in (b"", b"Slice4sTestProvider", b"Slice4sProviderControls"):

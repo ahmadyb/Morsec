@@ -45,7 +45,9 @@ const pinned = {
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
   readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
   gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
-  production: '43552a979e7c719ff833ca6ecae595b918d872c649821883c469cbbeb7da0f51',
+  // 4B changes only the transport build's test source sets/dependencies; the
+  // reviewed inert runtime remains separately checked rather than fingerprinted.
+  production: 'fce4c74fcfb785796b4c8ea165facb18cc497b6285c514532388f2b9a63426e4',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([
@@ -378,7 +380,11 @@ function inertRuntimeOrdering(files) {
   const code = kotlin(files, paths.runtime), drive = fn(code, 'drive'), save = fn(code, 'saveSnapshot');
   const adjusted = fn(code, 'isCheckpointAdjusted');
   const commit = fn(code, 'commitDestination'), step = fn(code, 'persistenceStep'), halt = fn(code, 'halt');
-  return ordered(drive, ['for ((index, effect)', 'when (val step = execute(', 'is EffectStep.Fault -> return halt(',
+  // One defensive copy of an incoming TransferFrame is authorized; no snapshot
+  // construction or copy may bypass the reducer.
+  const frameCopy = 'val frame = incoming.copy(payload = incoming.payload.copyOf())';
+  const withoutFrameCopy = code.replace(frameCopy, '');
+  return count(code, /incoming\.copy\s*\(/g) === 1 && code.includes(frameCopy) && ordered(drive, ['for ((index, effect)', 'when (val step = execute(', 'is EffectStep.Fault -> return halt(',
       'for (event in outcomes)', 'TransferReducer.apply(requireCurrent(), event)']) &&
     ordered(save, ['store.loadSnapshot(target.transferId)', 'if (requireNew && previous != null)',
       'if (previous == target)', 'store.saveTransition(previous, target)']) &&
@@ -392,14 +398,18 @@ function inertRuntimeOrdering(files) {
     step.includes('TransferEvent.ConfirmedOffsetPersistenceFailed(') &&
     step.includes('PortResult.Indeterminate -> unknownStep(operation)') &&
     halt.includes('TransferReducer.apply(snapshot, event)') && !halt.includes('drive(') && !halt.includes('execute(') &&
-    !/\bTransferSnapshot\s*\(|\.copy\s*\(/.test(code);
+    !/\bTransferSnapshot\s*\(|\.copy\s*\(/.test(withoutFrameCopy);
 }
 function inertRuntimeProtocol(files) {
-  const code = kotlin(files, paths.runtime), execute = fn(code, 'execute');
+  const code = kotlin(files, paths.runtime), execute = fn(code, 'execute'), receive = fn(code, 'receive');
   const completion = execute.slice(execute.indexOf('is TransferEffect.SendFileComplete'), execute.indexOf('is TransferEffect.NotifyUi'));
   const ack = execute.slice(execute.indexOf('is TransferEffect.SendAcknowledgement'), execute.indexOf('is TransferEffect.DispatchAllBytesConfirmed'));
   const receiver = fn(code, 'receiveChunk'), verification = fn(code, 'beginVerification');
-  return code.includes('FrameCodec.decodeSingle(encoded)') && code.includes('FramePayloads.parse(frame)') &&
+  return ordered(receive, ['val frame = incoming.copy(payload = incoming.payload.copyOf())',
+      'if (!frame.payloadIsIntact())', 'frame.sessionId != snapshot.sessionId',
+      'validEnvelopePosition(frame)', 'FramePayloads.parse(frame)']) &&
+    kotlin(files, paths.runtimePorts).includes('public fun send(frame: TransferFrame): PortResult<Unit>') &&
+    code.includes('port { transport.send(frame) }') &&
     ordered(receiver, ['!metadataReceived', 'destination.writeDurably(', 'TransferEvent.ChunkDurablyStored(']) &&
     ack.includes('role !is SingleFileRole.Receiver') && ack.includes('!checkpointAwaitingAck') &&
     completion.includes('role !is SingleFileRole.Receiver') && completion.includes('!publicationSucceeded') &&
@@ -557,6 +567,8 @@ function runSelfTests() {
     ['runtime CAS ignores the durable row', inertRuntimeOrdering, () => mutate(source, paths.runtime, 'store.saveTransition(previous, target)', 'store.saveTransition(null, target)')],
     ['runtime silently adopts an unexpected predecessor', inertRuntimeOrdering, () => mutate(source, paths.runtime, 'stored.lastAcknowledgedSequence == expected.lastAcknowledgedSequence', 'true')],
     ['runtime fabricates a snapshot', inertRuntimeOrdering, () => mutate(source, paths.runtime, 'current = result.current', 'current = result.current.copy()')],
+    ['runtime reuses a caller-owned frame payload', inertRuntimeProtocol, () => mutate(source, paths.runtime, 'incoming.copy(payload = incoming.payload.copyOf())', 'incoming')],
+    ['runtime accepts a corrupted typed frame', inertRuntimeProtocol, () => mutate(source, paths.runtime, 'if (!frame.payloadIsIntact())', 'if (false)')],
     ['runtime skips provisional precommit persistence', inertRuntimeOrdering, () => mutate(source, paths.runtime, 'when (val saved = saveSnapshot(snapshot, expectedPrevious = previous))', 'when (val saved = PortResult.Success(Unit))')],
     ['runtime guesses checkpoint success after failure', inertRuntimeOrdering, () => mutate(source, paths.runtime, 'TransferEvent.ConfirmedOffsetPersistenceFailed(', 'TransferEvent.ConfirmedOffsetPersisted(')],
     ['sender can send file completion', inertRuntimeProtocol, () => mutate(source, paths.runtime, 'if (role !is SingleFileRole.Receiver || !publicationSucceeded || snapshot.state != TransferState.COMPLETED ||', 'if (role !is SingleFileRole.Sender || !publicationSucceeded || snapshot.state != TransferState.COMPLETED ||')],

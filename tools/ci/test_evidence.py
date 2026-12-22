@@ -40,8 +40,9 @@ JVM_4R_FLOORS = {
     ("core-transfer", "app.morsecode.core.transfer.resume.ResumeNegotiatorTest"): 29,
     ("core-transfer", "app.morsecode.core.transfer.persistence.TransferSnapshotStoreContractTest"): 18,
     ("core-data", "app.morsecode.core.data.db.RoomTransferSnapshotStoreTest"): 16,
-    ("core-transfer", "app.morsecode.core.transfer.runtime.SingleFileRuntimeTest"): 43,
+    ("core-transfer", "app.morsecode.core.transfer.runtime.SingleFileRuntimeTest"): 45,
     ("core-storage", "app.morsecode.core.storage.transfer.SingleFileTypedReaderRuntimeTest"): 3,
+    ("transport-lan", "app.morsecode.transport.lan.security.Slice4bCompositionTest"): 23,
 }
 API23_REQUIRED_MODULES = frozenset({"transport-lan", "core-storage", "core-data"})
 # These fixed, non-identifying messages are logged only after their device
@@ -53,7 +54,16 @@ API23_STORAGE_MARKERS = (
     "provider_fd_sync=ok guarantee=unknown close_reopen_bytes_length=ok",
     "room_v2 failed_completion_save=reopened_provisional publication=unresolved",
 )
+API23_COMPOSITION_MARKERS = (
+    "private_real_tls_runtime_mux_room boundary_sizes=ok reopen_length_digest=ok",
+    "saf_source real_resolver typed_reader interleaved_control=ok",
+    "peer_loss room_reopen_last_confirmed=ok unpublished_partial=retained",
+    "expiry room_reopen_last_confirmed=ok no_late_ack=ok",
+    "authenticated_corrupt_chunk crc_before_write_ack=ok",
+    "commit_failure room_reopen_provisional no_success=ok",
+)
 API23_FLOORS = {
+    ("transport-lan", "app.morsecode.transport.lan.security.Slice4bCompositionApi23Test"): 9,
     ("core-storage", "app.morsecode.core.storage.transfer.StorageSourceApi23Test"): 9,
     ("core-storage", "app.morsecode.core.storage.transfer.StorageDestinationApi23Test"): 8,
     ("core-data", "app.morsecode.core.data.db.RoomStorageApi23Test"): 6,
@@ -249,14 +259,19 @@ def verify(root: Path, kind: str) -> tuple[Results, dict[str, set[tuple[str, str
             api = (root / "ci-logs/60-api23-api-level.log").read_text(encoding="utf-8").strip()
             exit_status = (root / "ci-logs/60-api23-exit-status.txt").read_text(encoding="utf-8").strip()
             observations = (root / "ci-logs/63-api23-storage-observations.log").read_text(encoding="utf-8")
+            composition = (root / "ci-logs/64-api23-composition-observations.log").read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise EvidenceError(f"API-23 device level, Gradle status or storage observations missing: {exc}") from exc
+            raise EvidenceError(f"API-23 device level, Gradle status or observations missing: {exc}") from exc
         if api != "23" or exit_status != "0":
             raise EvidenceError(f"expected API 23 and connected Gradle status 0, got API {api!r}, status {exit_status!r}")
         for marker in API23_STORAGE_MARKERS:
             pattern = r"\bI/Morsec4S\s*\(\s*\d+\):\s*" + re.escape(marker) + r"\s*$"
             if not re.search(pattern, observations, re.MULTILINE):
                 raise EvidenceError(f"API-23 storage observation missing: {marker}")
+        for marker in API23_COMPOSITION_MARKERS:
+            pattern = r"\bI/Morsec4B\s*\(\s*\d+\):\s*" + re.escape(marker) + r"\s*$"
+            if not re.search(pattern, composition, re.MULTILINE):
+                raise EvidenceError(f"API-23 composition observation missing: {marker}")
     else:
         raise EvidenceError(f"unknown evidence kind {kind!r}")
 
@@ -292,6 +307,7 @@ def main(argv: list[str]) -> int:
     )
     if kind == "api23":
         print("::notice title=API-23 storage observations::" + "; ".join(API23_STORAGE_MARKERS))
+        print("::notice title=API-23 composition observations::" + "; ".join(API23_COMPOSITION_MARKERS))
     return 0
 
 

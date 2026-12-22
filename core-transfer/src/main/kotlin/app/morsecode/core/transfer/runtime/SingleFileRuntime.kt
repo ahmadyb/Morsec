@@ -12,7 +12,6 @@ import app.morsecode.core.transfer.identity.SequenceNumber
 import app.morsecode.core.transfer.integrity.Sha256Accumulator
 import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.core.transfer.protocol.FrameCodec
-import app.morsecode.core.transfer.protocol.FrameDecodeResult
 import app.morsecode.core.transfer.protocol.FramePayload
 import app.morsecode.core.transfer.protocol.FramePayloads
 import app.morsecode.core.transfer.protocol.FrameType
@@ -44,14 +43,20 @@ public sealed interface SingleFileResult {
         public val reportedEvent: TransferEvent?,
         public val eventAccepted: Boolean,
         public val requiresReconciliation: Boolean,
-    ) : SingleFileResult
+    ) : SingleFileResult {
+        // Events carry delivery identities. Never render them or error details in
+        // diagnostics, even though callers can still inspect their typed fields.
+        override fun toString(): String =
+            "Halted(operation=$operation, eventAccepted=$eventAccepted, " +
+                "requiresReconciliation=$requiresReconciliation, details=[redacted])"
+    }
 }
 
 /**
- * Inert, synchronous single-file runtime. It is not connected to the app, real
- * transport, Room, or storage adapters. Only a fresh, one-direction delivery
- * with known length and SHA-256 is supported; there is no pause, resume, retry,
- * reconnect, batch, or restart executor.
+ * Inert, synchronous single-file runtime. No production entry point connects it
+ * to the app, transport, Room, or storage adapters; test sources may compose them.
+ * Only a fresh, one-direction delivery with known length and SHA-256 is supported;
+ * there is no pause, resume, retry, reconnect, batch, or restart executor.
  *
  * Every snapshot comes directly from TransferReducer. Each accepted effect
  * program is executed in order. Successful facts are dispatched after that
@@ -107,15 +112,16 @@ public class SingleFileRuntime(
         )))
     }
 
-    /** Process one complete encoded frame. Invalid or out-of-profile input fails closed. */
+    /** Process one complete typed frame. The transport validates the encoded envelope. */
     @Synchronized
-    public fun receive(encoded: ByteArray): SingleFileResult = entry {
+    public fun receive(incoming: TransferFrame): SingleFileResult = entry {
         val snapshot = current ?: return@entry SingleFileResult.Refused("not started")
         if (snapshot.isTerminal) return@entry SingleFileResult.Refused("delivery is terminal")
-        val decoded = FrameCodec.decodeSingle(encoded)
-        val frame = when (decoded) {
-            is FrameDecodeResult.Success -> decoded.frame
-            is FrameDecodeResult.Invalid -> return@entry protocolFailure(decoded.error)
+        // TransferFrame contains a mutable array. Own the bytes for this entry so
+        // a caller cannot change them between the checksum and the actual write.
+        val frame = incoming.copy(payload = incoming.payload.copyOf())
+        if (!frame.payloadIsIntact()) {
+            return@entry protocolFailure(TransferError.MalformedFrame("frame payload checksum mismatch"))
         }
         if (frame.sessionId != snapshot.sessionId || frame.transferId != snapshot.transferId ||
             frame.recipientId != snapshot.recipientId || frame.version != snapshot.descriptor.protocolVersion
@@ -162,6 +168,14 @@ public class SingleFileRuntime(
             else -> protocolFailure(TransferError.MalformedFrame("frame outside single-file profile"))
         }
     }
+
+    /**
+     * Stop at the current boundary without running another reducer effect. The
+     * owner closes its transport and destination separately. This is idempotent:
+     * repeated entries return the original halt and never reopen the source.
+     */
+    @Synchronized
+    public fun cancel(): SingleFileResult = entry { cancelled("cancel") }
 
     /** Read and send exactly one chunk; only one chunk may be awaiting its ACK. */
     @Synchronized
@@ -690,7 +704,7 @@ public class SingleFileRuntime(
         PortResult.Indeterminate -> unknownStep("send_frame")
     }
 
-    private fun send(frame: TransferFrame): PortResult<Unit> = port { transport.send(FrameCodec.encode(frame)) }
+    private fun send(frame: TransferFrame): PortResult<Unit> = port { transport.send(frame) }
 
     private fun observerStep(result: PortResult<Unit>, operation: String): EffectStep = when (result) {
         is PortResult.Success -> EffectStep.Done

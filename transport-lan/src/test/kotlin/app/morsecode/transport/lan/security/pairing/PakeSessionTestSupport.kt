@@ -5,8 +5,8 @@
  *   Real: the PAKE arithmetic and its frames, the exchange and its budgets, the record layer and
  *   AES-GCM, the key-confirmation codec, the reducer and the authority.
  *   Substituted: the TLS exporter. There is no Conscrypt on a JVM, so [DeterministicPairingChannel]
- *   derives exporter outputs with HMAC-SHA256 over the label and context. That is a stand-in for the
- *   *transport*, clearly labelled as one: it cannot assert a result, and the real exporter is
+ *   deterministically hashes the fixture secret, label and context with SHA-256. This is not HMAC,
+ *   HKDF or a TLS exporter; it is only a stand-in for transport key agreement. The real exporter is
  *   exercised on a device by `PakeSessionApi23Test`.
  *
  * Both sides of one link share a secret and two crossed queues, which is what a completed handshake

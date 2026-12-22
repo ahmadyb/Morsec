@@ -8,7 +8,6 @@ import app.morsecode.core.transfer.identity.FileId
 import app.morsecode.core.transfer.identity.SessionId
 import app.morsecode.core.transfer.integrity.Sha256Accumulator
 import app.morsecode.core.transfer.protocol.FrameCodec
-import app.morsecode.core.transfer.protocol.FrameDecodeResult
 import app.morsecode.core.transfer.protocol.FramePayload
 import app.morsecode.core.transfer.protocol.FramePayloads
 import app.morsecode.core.transfer.protocol.FrameType
@@ -53,7 +52,7 @@ class SingleFileRuntimeTest {
 
     private fun assertStopped(pair: RuntimePair, result: SingleFileResult.Halted) {
         val before = pair.trace.toList()
-        assertEquals(result, pair.receiver.receive(ByteArray(0)))
+        assertEquals(result, pair.receiver.receive(FrameCodec.dataChunk(pair.session, pair.transfer, 0L, 0L, byteArrayOf(0), pair.recipient)))
         assertEquals(result, pair.receiver.start())
         assertEquals(result, pair.receiver.sendNextChunk())
         assertEquals(before, pair.trace)
@@ -146,7 +145,7 @@ class SingleFileRuntimeTest {
         assertEquals(SingleFileResult.Advanced, pair.startThroughAcceptance())
         val mismatched = pair.descriptor.copy(displayName = "different.bin")
         val frame = FrameCodec.fileMetadata(pair.session, pair.transfer, mismatched, pair.recipient)
-        val result = halted(pair.receiver.receive(FrameCodec.encode(frame)))
+        val result = halted(pair.receiver.receive(frame))
         assertTrue(result.reportedEvent is TransferEvent.ProtocolFailed)
         assertEquals(0, pair.destination.commitCalls)
         assertFalse(pair.destination.published)
@@ -258,7 +257,7 @@ class SingleFileRuntimeTest {
     fun advertisedHandshakeOptsOutOfResumeAndDoesNotClaimTheGenericResumeCapability() {
         val pair = RuntimePair(content(1))
         assertEquals(SingleFileResult.Advanced, pair.sender.start())
-        val frame = (FrameCodec.decodeSingle(pair.take(pair.senderTransport, FrameType.HANDSHAKE)) as FrameDecodeResult.Success).frame
+        val frame = pair.take(pair.senderTransport, FrameType.HANDSHAKE)
         val payload = (FramePayloads.parse(frame) as PayloadResult.Success).payload as FramePayload.Handshake
         assertFalse(payload.resumeSupported)
         assertFalse("resume" in payload.capabilities.split(';'))
@@ -689,7 +688,7 @@ class SingleFileRuntimeTest {
         pair.establish()
         assertEquals(SingleFileResult.Advanced, pair.sender.sendNextChunk())
         val frame = pair.take(pair.senderTransport, FrameType.DATA_CHUNK)
-        frame[frame.lastIndex] = (frame.last().toInt() xor 1).toByte()
+        frame.payload[frame.payload.lastIndex] = (frame.payload.last().toInt() xor 1).toByte()
         val result = halted(pair.receiver.receive(frame))
         assertTrue(result.reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(pair.trace.any { it.startsWith("receiver.destination.write.") })
@@ -701,13 +700,13 @@ class SingleFileRuntimeTest {
         val beforeMetadata = RuntimePair(content(12))
         assertEquals(SingleFileResult.Advanced, beforeMetadata.startThroughAcceptance())
         val early = FrameCodec.dataChunk(beforeMetadata.session, beforeMetadata.transfer, 0L, 0L, content(12), beforeMetadata.recipient)
-        assertTrue(halted(beforeMetadata.receiver.receive(FrameCodec.encode(early))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(beforeMetadata.receiver.receive(early)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(beforeMetadata.trace.any { it.startsWith("receiver.destination.write.") })
 
         val wrongSequence = RuntimePair(content(12))
         wrongSequence.establish()
         val bad = FrameCodec.dataChunk(wrongSequence.session, wrongSequence.transfer, 0L, 1L, content(12), wrongSequence.recipient)
-        assertTrue(halted(wrongSequence.receiver.receive(FrameCodec.encode(bad))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(wrongSequence.receiver.receive(bad)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(wrongSequence.trace.any { it.startsWith("receiver.destination.write.") })
     }
 
@@ -716,13 +715,13 @@ class SingleFileRuntimeTest {
         val pair = RuntimePair(content(12))
         pair.establish()
         val other = FrameCodec.dataChunk(SessionId("other"), pair.transfer, 0L, 0L, content(12), pair.recipient)
-        assertTrue(halted(pair.receiver.receive(FrameCodec.encode(other))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(pair.receiver.receive(other)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(pair.trace.any { it.startsWith("receiver.destination.write.") })
 
         val second = RuntimePair(content(12))
         second.establish()
         val resume = FrameCodec.resume(second.session, second.transfer, 0L, recipientId = second.recipient)
-        assertTrue(halted(second.receiver.receive(FrameCodec.encode(resume))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(second.receiver.receive(resume)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(second.trace.any { it.startsWith("receiver.destination.write.") })
     }
 
@@ -733,7 +732,7 @@ class SingleFileRuntimeTest {
         assertEquals(SingleFileResult.Advanced, sendOne(early))
         assertEquals(SingleFileResult.Advanced, early.deliverToSender(FrameType.CHUNK_ACK))
         val complete = FrameCodec.fileComplete(early.session, early.transfer, early.file, 12L, early.descriptor.expectedSha256, early.recipient)
-        assertTrue(halted(early.sender.receive(FrameCodec.encode(complete))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(early.sender.receive(complete)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(early.sender.snapshot()?.state == TransferState.COMPLETED)
 
         val mismatch = RuntimePair(content(12))
@@ -742,7 +741,7 @@ class SingleFileRuntimeTest {
         assertEquals(SingleFileResult.Advanced, mismatch.deliverToSender(FrameType.CHUNK_ACK))
         assertEquals(SingleFileResult.Advanced, mismatch.deliverToSender(FrameType.VERIFICATION_RESULT))
         val bad = FrameCodec.fileComplete(mismatch.session, mismatch.transfer, FileId("other"), 12L, mismatch.descriptor.expectedSha256, mismatch.recipient)
-        assertTrue(halted(mismatch.sender.receive(FrameCodec.encode(bad))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(mismatch.sender.receive(bad)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(mismatch.sender.snapshot()?.state == TransferState.COMPLETED)
         assertFalse(mismatch.trace.any { it == "sender.send.FILE_COMPLETE" })
     }
@@ -754,15 +753,43 @@ class SingleFileRuntimeTest {
         assertEquals(SingleFileResult.Advanced, sendOne(pair))
         assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CHUNK_ACK))
         val bad = FrameCodec.verificationResult(pair.session, pair.transfer, true, 12L, Sha256Accumulator.EMPTY, pair.recipient)
-        assertTrue(halted(pair.sender.receive(FrameCodec.encode(bad))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(pair.sender.receive(bad)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(pair.sender.snapshot()?.state == TransferState.COMPLETED)
 
         val second = RuntimePair(content(12))
         second.establish()
         assertEquals(SingleFileResult.Advanced, second.sender.sendNextChunk())
         val ack = FrameCodec.chunkAck(second.session, second.transfer, 0L, 11, 11L, recipientId = second.recipient)
-        assertTrue(halted(second.sender.receive(FrameCodec.encode(ack))).reportedEvent is TransferEvent.ProtocolFailed)
+        assertTrue(halted(second.sender.receive(ack)).reportedEvent is TransferEvent.ProtocolFailed)
         assertEquals(0L, second.senderStore.row?.confirmedBytes)
+    }
+
+    @Test
+    fun cancellationClosesTheOpenSourceOnceAndPreventsEveryLaterEffect() {
+        val pair = RuntimePair(content(2_000))
+        pair.establish()
+        assertEquals(0, pair.source.reader?.closes)
+        val stopped = halted(pair.sender.cancel())
+        assertEquals(TransferError.CancelledLocally, stopped.error)
+        assertEquals(1, pair.source.reader?.closes)
+        val before = pair.trace.toList()
+        assertEquals(stopped, pair.sender.cancel())
+        assertEquals(stopped, pair.sender.sendNextChunk())
+        assertEquals(stopped, pair.sender.start())
+        assertEquals(before, pair.trace)
+        assertEquals(1, pair.source.reader?.closes)
+    }
+
+    @Test
+    fun haltStringDoesNotRenderDeliveryIdentitiesOrPeerDiagnostics() {
+        val pair = RuntimePair(content(12))
+        pair.establish()
+        val wrong = FrameCodec.dataChunk(SessionId("private-session"), pair.transfer, 0L, 0L, content(12), pair.recipient)
+        val stopped = halted(pair.receiver.receive(wrong))
+        assertTrue(stopped.reportedEvent is TransferEvent.ProtocolFailed)
+        assertFalse(stopped.toString().contains(pair.session.value))
+        assertFalse(stopped.toString().contains(pair.transfer.value))
+        assertFalse(stopped.toString().contains("private-session"))
     }
 
     @Test

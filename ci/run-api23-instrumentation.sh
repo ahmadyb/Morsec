@@ -63,6 +63,11 @@ STORAGE_TAG="${STORAGE_PHASE_TAG:-Morsec4S}"
 : > ci-logs/63-api23-storage-observations.log
 adb logcat -v time -s "$STORAGE_TAG:I" >> ci-logs/63-api23-storage-observations.log 2>&1 &
 STORAGE_LOGCAT_PID=$!
+# 4B has a separate, bounded stream; never alter the established A3/J-PAKE filters.
+COMPOSITION_TAG="${COMPOSITION_PHASE_TAG:-Morsec4B}"
+: > ci-logs/64-api23-composition-observations.log
+adb logcat -v time -s "$COMPOSITION_TAG:I" >> ci-logs/64-api23-composition-observations.log 2>&1 &
+COMPOSITION_LOGCAT_PID=$!
 
 timeout --kill-after="${TIMEOUT_GRACE_SECONDS}s" "${TIMEOUT_BOUND_SECONDS}s" \
   ./gradlew --no-daemon --no-parallel --stacktrace --console=plain \
@@ -91,8 +96,11 @@ kill "$A3_LOGCAT_PID" > /dev/null 2>&1
 wait "$A3_LOGCAT_PID" > /dev/null 2>&1
 kill "$STORAGE_LOGCAT_PID" > /dev/null 2>&1
 wait "$STORAGE_LOGCAT_PID" > /dev/null 2>&1
+kill "$COMPOSITION_LOGCAT_PID" > /dev/null 2>&1
+wait "$COMPOSITION_LOGCAT_PID" > /dev/null 2>&1
 adb logcat -d -s "${A3_PHASE_TAG:-MorsecA3Phase}:I" "${JPAKE_PHASE_TAG:-MorsecJpakePhase}:I" >> ci-logs/62-api23-phases.log 2>&1
 adb logcat -d -s "${STORAGE_PHASE_TAG:-Morsec4S}:I" >> ci-logs/63-api23-storage-observations.log 2>&1
+adb logcat -d -s "${COMPOSITION_PHASE_TAG:-Morsec4B}:I" >> ci-logs/64-api23-composition-observations.log 2>&1
 
 if [ "$status" -ne 0 ]; then
   adb devices -l > ci-logs/61-api23-device-after.log 2>&1

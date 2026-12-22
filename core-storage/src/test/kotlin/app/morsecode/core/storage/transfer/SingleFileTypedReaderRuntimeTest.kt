@@ -17,10 +17,10 @@ import app.morsecode.core.transfer.integrity.Sha256Accumulator
 import app.morsecode.core.transfer.model.TransferFileDescriptor
 import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.core.transfer.protocol.FrameCodec
-import app.morsecode.core.transfer.protocol.FrameDecodeResult
 import app.morsecode.core.transfer.protocol.FramePayload
 import app.morsecode.core.transfer.protocol.FramePayloads
 import app.morsecode.core.transfer.protocol.FrameType
+import app.morsecode.core.transfer.protocol.TransferFrame
 import app.morsecode.core.transfer.protocol.PayloadResult
 import app.morsecode.core.transfer.runtime.PortResult
 import app.morsecode.core.transfer.runtime.RuntimeReadResult
@@ -100,9 +100,9 @@ class SingleFileTypedReaderRuntimeTest {
     }
 
     private class TestTransport : SingleFileTransport {
-        val frames = mutableListOf<ByteArray>()
-        override fun send(frame: ByteArray): PortResult<Unit> {
-            frames += frame.copyOf()
+        val frames = mutableListOf<TransferFrame>()
+        override fun send(frame: TransferFrame): PortResult<Unit> {
+            frames += frame.copy(payload = frame.payload.copyOf())
             return PortResult.Success(Unit)
         }
     }
@@ -134,7 +134,7 @@ class SingleFileTypedReaderRuntimeTest {
         )
         assertEquals(SingleFileResult.Advanced, runtime.start())
         val accept = FrameCodec.handshakeAccept(session, transfer, chunkSize = ChunkSize.MIN, resumeSupported = false)
-        assertEquals(SingleFileResult.Advanced, runtime.receive(FrameCodec.encode(accept)))
+        assertEquals(SingleFileResult.Advanced, runtime.receive(accept))
         return runtime to transport
     }
 
@@ -144,7 +144,7 @@ class SingleFileTypedReaderRuntimeTest {
         val stream = ControlledStream(content)
         val (runtime, transport) = sender(content, stream)
         assertEquals(SingleFileResult.Advanced, runtime.sendNextChunk())
-        val frames = transport.frames.map { (FrameCodec.decodeSingle(it) as FrameDecodeResult.Success).frame }
+        val frames = transport.frames.toList()
         assertEquals(listOf(FrameType.HANDSHAKE, FrameType.FILE_METADATA, FrameType.DATA_CHUNK), frames.map { it.type })
         val payload = (FramePayloads.parse(frames.last()) as PayloadResult.Success).payload as FramePayload.DataChunk
         assertArrayEquals(content, payload.bytes)
@@ -163,7 +163,7 @@ class SingleFileTypedReaderRuntimeTest {
         assertEquals(1, stream.calls)
         assertEquals(1, stream.closes)
         assertFalse(result.toString().contains("content://private"))
-        val types = transport.frames.map { (FrameCodec.decodeSingle(it) as FrameDecodeResult.Success).frame.type }
+        val types = transport.frames.map { it.type }
         assertFalse(types.contains(FrameType.DATA_CHUNK))
     }
 
@@ -178,7 +178,7 @@ class SingleFileTypedReaderRuntimeTest {
             assertEquals(1, stream.calls)
             assertEquals(1, stream.closes)
             assertFalse(result.toString().contains("content://private"))
-            val types = transport.frames.map { (FrameCodec.decodeSingle(it) as FrameDecodeResult.Success).frame.type }
+            val types = transport.frames.map { it.type }
             assertFalse(types.contains(FrameType.DATA_CHUNK))
         }
     }

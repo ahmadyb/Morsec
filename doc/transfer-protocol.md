@@ -1206,7 +1206,8 @@ establishing arbitrary-provider durability or enabling production.
 `core-transfer` now contains `SingleFileRuntime` and its synchronous ports. This is an isolated
 JVM core, not an app entry point: there is no production construction or implementation of its
 transport, persistence, source, destination or observer ports. The only implementations in this
-slice are test fakes/in-memory components. The payload gate still refuses unconditionally,
+slice are test fakes/in-memory components. Slice 4B adds a separate **test-only** real composition
+(§20), not a production runtime caller. The payload gate still refuses unconditionally,
 `CURRENT_MILESTONE` remains 2, `TRANSFER_ENGINE` remains unavailable, and the Room v1/v2 schemas
 are unchanged. The description of Slice 4R in §17 remains the reducer contract on which this runtime
 is based, not a claim that the earlier slice contained an executor.
@@ -1224,8 +1225,8 @@ Source reads use only the bounded `RuntimeTypedReader` result (`Data`, `EndOfSou
 or `Failed`), never a raw `SourceHandle`. Counts are checked, zero progress is terminal, readers are
 closed, and buffers are bounded by the negotiated chunk size. A test-only bridge exercises this runtime with the
 existing `TypedSourceReader`; there is **no** production bridge to a real provider in this slice.
-A future bridge must delegate to `TypedSourceReader` and preserve its cancellation/error/ownership
-semantics. The sender reads the declared length and probes for an unexpectedly longer source, but
+The later test-only bridge in §20 also delegates to `TypedSourceReader`; any future production bridge
+must preserve its cancellation/error/ownership semantics. The sender reads the declared length and probes for an unexpectedly longer source, but
 protocol EOF remains the reducer's revision-bound local effect, not a source EOF frame.
 
 The receiver checks the agreed metadata before any chunk or verification. For an empty file the
@@ -1278,8 +1279,9 @@ refused. This matters on *both* sides: `saveCheckpoint` changes confirmed bytes 
 snapshot revision, so the reducer's in-memory predecessor is no longer the correct CAS predecessor.
 The runtime permits only the expected checkpoint's confirmed-byte adjustment at that same revision;
 other changes to the durable predecessor are refused rather than silently adopted.
-The Slice 4A persistence port deliberately expresses definite/unknown outcomes; it is not wired to
-Room and does not claim that every failure returned by an existing adapter is necessarily definite.
+The Slice 4A persistence port deliberately expresses definite/unknown outcomes; Slice 4A alone did
+not wire it to Room or claim that every failure returned by an existing adapter is necessarily
+definite. The later test-only composition uses Room on API 23 (§20).
 
 The receiver rereads the partial through a bounded typed reader and hashes it; a digest mismatch is
 reported as `VerificationFailed` and does not commit. A matching digest creates only the reducer's
@@ -1294,7 +1296,7 @@ both peer verification and a matching receiver-to-sender `FILE_COMPLETE`.
 The fake destination's successful durability operation is simulated evidence for ordering only, not
 proof of Android fsync or provider persistence. Slice 4S adds separate API-23 storage observations
 (§19); it does not resolve the flush/checkpoint semantics or supply the Slice 4B real-storage
-composition. The generic reducer can send a
+composition by itself; the later test-only composition is described in §20. The generic reducer can send a
 handshake/accept or metadata, or open a stream, before persisting that transition; the runtime
 preserves that order and does not claim crash-atomic negotiation. Fail-stop prevents later effects on
 the failing runtime, but cannot retract an earlier frame or prevent an independent peer from acting
@@ -1325,6 +1327,61 @@ external declared-length gate are specified in [the storage bridge](transfer-sto
 The Room tests use a fresh database, not a migration; an injected SQLite failure preserves a
 provisional, unresolved row after a simulated publication report, and a separate simulated commit
 outcome produces a completed row after reopen. They do not prove real publication, restart dispatch,
-ACK delivery, reconciliation or cross-component crash atomicity. The Slice 4A runtime and existing
-storage adapters remain disconnected, and the payload gate remains unconditionally closed. Stop
-before Slice 4B.
+ACK delivery, reconciliation or cross-component crash atomicity. Slice 4S alone did not connect the
+runtime and storage adapters; §20 describes the later test-only connection. The payload gate remains
+unconditionally closed.
+
+## 20. Authenticated single-file composition (Slice 4B; test only)
+
+Slice 4B joins existing components **only in** `transport-lan/src/sharedTest`, compiled into the JVM
+and instrumentation tests. There is no production factory, provider binding, worker, service, UI or
+permission change. `PayloadTransferGate` still refuses every session; the milestone and Room v1/v2
+schemas are unchanged. This composition is an experiment, not a usable file-sharing feature or an
+independently reviewed security claim.
+
+One successful pairing supplies the actual single-use control authority and its session-bound payload
+capability. The test owner claims each once, uses their matching session and expiry, and gives one
+multiplexer the authenticated socket. The caller drives one `receiveNext` dispatcher for control and
+typed transfer frames; there is no detached reader. The runtime's transport boundary now passes
+`TransferFrame` values, while the multiplexer remains responsible for encoded MSC1 validation. The
+runtime copies each incoming payload and checks its CRC and delivery identity before parsing or
+writing it. The profile is one fresh, known-length, expected-SHA-256 file, a 65,536-byte chunk,
+with no recipient/broadcast, pause, resume, retry, reconnect or batch executor.
+
+The sender rechecks its source fingerprint and uses the existing typed storage reader. The receiver
+exclusively reserves a fresh app-private partial; the session's writes and both verification passes
+use that same partial. The test destination accepts only a successful supported durable flush. It
+requires the declared length, confirmed frontier and expected digest before publication. Its
+publisher is a test callback using a private file rename, **not** the production SAF commit coordinator.
+For a chunk, the snapshot transition and checkpoint must succeed before an ACK. A returned or thrown
+store-write failure is treated as indeterminate: a checkpoint that may have persisted keeps its partial
+for reconciliation, and no ACK is guessed. A late destination open after cancellation is disposed. A
+published file is never deleted merely because the completion save or notification failed.
+
+Cancellation, `SESSION_CLOSE`, timeout, failure and authenticated expiry stop the whole owner. The
+expiry task can close the socket to release blocked I/O; new operations are refused once expiry is
+observed. A write already in flight can have reached the peer and is treated as indeterminate. A
+blocked external provider read may still require its descriptor or provider to unblock. Tests count the
+composition's idempotent socket wrapper and, on the JVM, its delegated socket; those counters do not
+establish a kernel-level close count for every Android/TLS resource.
+
+The JVM fixture drives the existing PAKE coordinator, record layers, socket framing, runtime and
+private file adapters, but substitutes a deterministic SHA-256 exporter and a plain socket; it is **not TLS
+evidence**. Its in-memory snapshot store is a test double. The API-23 test is configured to use two
+real Conscrypt/TLS pairing coordinators, a real resolver with a private controlled SAF source, a
+private partial and reopened Room v2 databases. It exercises boundary sizes, interleaved control,
+peer loss, expiry, cancellation, malformed authenticated payload, digest mismatch, provider EOF and
+commit failure. These are assertions to run, not a claim that a particular device run passed: only a
+green CI run on the exact committed SHA supplies that evidence. The test provider injects grant
+approval; it does not exercise persisted SAF permission acquisition or a SAF destination publication.
+
+The force/sync and reopen observations remain bounded by §19. They do not prove flash persistence
+through power loss, crash-atomicity across the socket/file/database, replay of a lost ACK or completion,
+reconciliation after restart, or durability of an arbitrary provider. The test-only APK/provider and
+production-isolation checks and their mutation fixtures complement, but do not replace, the actual
+JVM and API-23 runs.
+
+An existing pairing failure-path limitation is outside this composition: `deriveRecordLayer` and
+`derivePayloadKeys` make exporter calls before their cleanup blocks, so an exception from a later
+call can leave earlier temporary outputs without explicit wiping. Slice 4B does not repair or test that
+path; it must not be treated as evidence that those exceptional paths wipe every buffer.
