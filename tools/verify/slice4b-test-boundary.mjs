@@ -187,6 +187,7 @@ function realStorageAndBarriers(files) {
 }
 function testsArePresent(files) {
   const jvm = code(files, P.jvm), api = code(files, P.api), pairing = code(files, P.pairing);
+  const apiAck = section(api, 'onOutboundType = { type ->', '\n            )');
   const testCount = value => count(value, /@Test(?:\([^\n]*\))?\s*\n\s*fun\s+/g);
   const jvmMethods = ['boundarySizesUseRealPakeAuthorityMuxRuntimeAndPrivateFile',
     'authenticatedFramesForAnotherTransferOrRecipientCannotReachStorage',
@@ -215,6 +216,8 @@ function testsArePresent(files) {
     api.includes('assertEquals(23, Build.VERSION.SDK_INT)') && api.includes('Room.databaseBuilder(') &&
     api.includes('DataModule.provideTransferSnapshotStore(') && api.includes('SafDocumentTransferSources.create(') &&
     api.includes('"TLSv1.3"') && api.includes('reopenReceiver()') &&
+    ordered(apiAck, ['if (type == FrameType.CHUNK_ACK)', 'receiverStore.loadTransfer(transferId)',
+      'assertTrue(confirmed > 0L)', 'assertEquals(confirmed, partialStore.fileFor(identity).length())', 'receiverFrames += type']) &&
     count(pairing, /SecureLanPairingCoordinator\s*\(/g) === 2 && !api.includes('RobolectricTestRunner');
 }
 function ciEvidence(files) {
@@ -302,6 +305,7 @@ function selfTest(files) {
     ['concurrent checkpoint close test removed', testsArePresent, () => mutate(files, P.jvm, 'fun concurrentClosesDuringCommittedCheckpointRetainPartialAndNeverAcknowledge(', 'fun other(')],
     ['real TLS device pairing removed', testsArePresent, () => mutate(files, P.pairing, 'SecureLanPairingCoordinator(', 'FakePairing(')],
     ['device Room construction removed', testsArePresent, () => mutate(files, P.api, 'Room.databaseBuilder(', 'fakeRoom(')],
+    ['device ACK checkpoint assertion bypassed', testsArePresent, () => mutate(files, P.api, 'if (type == FrameType.CHUNK_ACK)', 'if (false)')],
     ['composition markers ignored', ciEvidence, () => mutate(files, P.evidence, 'for marker in API23_COMPOSITION_MARKERS:', 'for marker in ():')],
     ['composition stream omitted', ciEvidence, () => mutate(files, P.script, 'adb logcat -v time -s "$COMPOSITION_TAG:I" >> ci-logs/64-api23-composition-observations.log', 'true')],
     ['device suite floor removed', ciEvidence, () => mutate(files, P.evidence, 'Slice4bCompositionApi23Test"): 9', 'Slice4bCompositionApi23Test"): 0')],

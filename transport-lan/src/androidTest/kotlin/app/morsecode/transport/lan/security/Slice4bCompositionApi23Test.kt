@@ -204,7 +204,17 @@ class Slice4bCompositionApi23Test {
                 pairing = responder, transferId = transferId, recipientId = null, batchId = BatchId("slice4b"),
                 direction = SessionDirection.INBOUND, descriptor = descriptor,
                 role = Slice4bStorageRole.Receiver(destinationFactory), store = receiverStore, observer = Observer,
-                clock = clock, onControl = { controlRecords += it.type }, onOutboundType = { receiverFrames += it },
+                clock = clock, onControl = { controlRecords += it.type }, onOutboundType = { type ->
+                    if (type == FrameType.CHUNK_ACK) {
+                        // This hook runs before the mux writes the ACK. Observe
+                        // the real Room row and the same partial at that boundary.
+                        val persisted = (receiverStore.loadTransfer(transferId) as? StoreReadResult.Found)?.value
+                        val confirmed = requireNotNull(persisted).confirmedBytes
+                        assertTrue(confirmed > 0L)
+                        assertEquals(confirmed, partialStore.fileFor(identity).length())
+                    }
+                    receiverFrames += type
+                },
             )
             assertTrue("receiver claim: $receiverClaim", receiverClaim is Slice4bClaim.Ready)
             receiver = (receiverClaim as Slice4bClaim.Ready).owner.also { owners += it }

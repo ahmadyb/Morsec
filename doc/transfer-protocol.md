@@ -1371,9 +1371,11 @@ evidence**. Its in-memory snapshot store is a test double. The API-23 test is co
 real Conscrypt/TLS pairing coordinators, a real resolver with a private controlled SAF source, a
 private partial and reopened Room v2 databases. It exercises boundary sizes, interleaved control,
 peer loss, expiry, cancellation, malformed authenticated payload, digest mismatch, provider EOF and
-commit failure. These are assertions to run, not a claim that a particular device run passed: only a
-green CI run on the exact committed SHA supplies that evidence. The test provider injects grant
-approval; it does not exercise persisted SAF permission acquisition or a SAF destination publication.
+commit failure. Before each chunk ACK is written, the device fixture reads the real Room checkpoint
+and checks it against the same partial's length; it also closes and reopens Room in the relevant cases.
+These are assertions to run, not a claim that a particular device run passed: only a green CI run on
+the exact committed SHA supplies that evidence. The test provider injects grant approval; it does not
+exercise persisted SAF permission acquisition or a SAF destination publication.
 
 The force/sync and reopen observations remain bounded by §19. They do not prove flash persistence
 through power loss, crash-atomicity across the socket/file/database, replay of a lost ACK or completion,

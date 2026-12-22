@@ -361,7 +361,9 @@ internal class Slice4bComposition private constructor(
                     Slice4bSourcePort(it.source, it.fingerprint, descriptor.totalBytes, lease)
                 }
                 val destination = (role as? Slice4bStorageRole.Receiver)?.let {
-                    Slice4bDestinationPort(command.transferId, descriptor.totalBytes, descriptor.expectedSha256, it.destination, lease)
+                    // The descriptor is declared in another Gradle module, so
+                    // its nullable public property cannot be smart-cast here.
+                    Slice4bDestinationPort(command.transferId, descriptor.totalBytes, requireNotNull(descriptor.expectedSha256), it.destination, lease)
                 }
                 val storage = Slice4bSnapshotPort(store, destination, lease)
                 val transport = object : SingleFileTransport {
