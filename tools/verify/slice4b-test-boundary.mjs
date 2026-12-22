@@ -187,6 +187,7 @@ function realStorageAndBarriers(files) {
 }
 function testsArePresent(files) {
   const jvm = code(files, P.jvm), api = code(files, P.api), pairing = code(files, P.pairing);
+  const jvmClass = section(jvm, '@RunWith(RobolectricTestRunner::class)', 'class Slice4bCompositionTest {');
   const apiAck = section(api, 'onOutboundType = { type ->', '\n            )');
   const testCount = value => count(value, /@Test(?:\([^\n]*\))?\s*\n\s*fun\s+/g);
   const jvmMethods = ['boundarySizesUseRealPakeAuthorityMuxRuntimeAndPrivateFile',
@@ -211,6 +212,7 @@ function testsArePresent(files) {
     'safProviderPrematureEofStopsWithoutCheckpointOrPublication'];
   return testCount(jvm) >= 23 && testCount(api) >= 9 &&
     jvmMethods.every(name => jvm.includes(`fun ${name}(`)) && apiMethods.every(name => api.includes(`fun ${name}(`)) &&
+    jvmClass.includes('@ConscryptMode(ConscryptMode.Mode.OFF)') &&
     jvm.includes('runPairing(') && jvm.includes('SocketPairingExchangeIo(') && jvm.includes('SocketPairingRecordIo(') &&
     jvm.includes('PayloadTransferGate.evaluate(') && api.includes('AndroidJUnit4::class') &&
     api.includes('assertEquals(23, Build.VERSION.SDK_INT)') && api.includes('Room.databaseBuilder(') &&
@@ -300,6 +302,7 @@ function selfTest(files) {
     ['checkpoint result no longer promoted', realStorageAndBarriers, () => mutate(files, P.ports, 'destination.acceptDurableCheckpoint(offset.value)', 'true')],
     ['confirmed partial may be deleted after ambiguity', realStorageAndBarriers, () => mutate(files, P.ports, '!commitAttempted && !checkpointMayHavePersisted && target.confirmedFrontier == 0L', '!commitAttempted && target.confirmedFrontier == 0L')],
     ['destination is published without re-verification', realStorageAndBarriers, () => mutate(files, P.ports, 'target.verify(expected,', 'fakeVerify(expected,')],
+    ['Android Conscrypt enabled in host-only test', testsArePresent, () => mutate(files, P.jvm, '@ConscryptMode(ConscryptMode.Mode.OFF)', '@ConscryptMode(ConscryptMode.Mode.ON)')],
     ['in-flight write expiry test removed', testsArePresent, () => mutate(files, P.jvm, 'fun scheduledExpiryInterruptsAnInFlightWriteAndClosesTheUnderlyingSocketOnce(', 'fun other(')],
     ['blocked socket read expiry test removed', testsArePresent, () => mutate(files, P.jvm, 'fun scheduledExpiryInterruptsAnAlreadyBlockedSocketReadAndClosesOnce(', 'fun other(')],
     ['concurrent checkpoint close test removed', testsArePresent, () => mutate(files, P.jvm, 'fun concurrentClosesDuringCommittedCheckpointRetainPartialAndNeverAcknowledge(', 'fun other(')],

@@ -74,15 +74,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
 
 /**
  * JVM composition test: real PAKE, authority, control/payload AEAD, MSC1/MPL1,
  * sockets, typed runtime and file-backed storage. TLS/exporter and Android APIs
  * are explicitly test substitutes; only the API-23 suite exercises Conscrypt.
  * The socket used for the PAKE framing is the same one handed to the mux.
+ * Robolectric must not install the Android Conscrypt provider on the host JVM:
+ * its native library is Android-only. The API-23 suite exercises real Conscrypt.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23])
+@ConscryptMode(ConscryptMode.Mode.OFF)
 class Slice4bCompositionTest {
     private val roots = mutableListOf<File>()
     private val harnesses = mutableListOf<Harness>()
