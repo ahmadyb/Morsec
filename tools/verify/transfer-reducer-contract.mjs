@@ -45,9 +45,9 @@ const pinned = {
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
   readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
   gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
-  // 4B changes only the transport build's test source sets/dependencies; the
-  // reviewed inert runtime remains separately checked rather than fingerprinted.
-  production: 'fce4c74fcfb785796b4c8ea165facb18cc497b6285c514532388f2b9a63426e4',
+  // Includes 4B's test-only transport build changes and the later FrameCodec KDoc
+  // correction; the inert runtime remains separately checked rather than fingerprinted.
+  production: 'fbe8c40a80bec22254e4250604b5e370091cb1dae3348a28bae735757318f0af',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

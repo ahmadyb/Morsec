@@ -31,9 +31,9 @@ const P = {
   apkFixtures: 'tools/ci/test_storage_apk_boundary.py',
 };
 const PIN = {
-  // 4B changes the two inert runtime files and test-only transport build
-  // configuration. All production source/build files remain fingerprinted.
-  production: 'd6285c27e90459784e2a85775d08aa3dfd177af9fdc9425e1342d335079c8008',
+  // Includes the 4B inert-runtime changes and the later FrameCodec KDoc correction.
+  // All production source/build files remain fingerprinted.
+  production: '4430698a7e78877e1e6c40ab5b01ccfa6236a6a400a475c08ccdea1a38ddc629',
   gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
   readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',

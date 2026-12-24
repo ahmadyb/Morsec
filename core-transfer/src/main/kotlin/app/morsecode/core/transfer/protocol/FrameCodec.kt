@@ -236,7 +236,10 @@ public object FrameCodec {
     private const val OFF_HEADER_CRC = 40
     private const val HEADER_CRC_RANGE = 40
 
-    /** Encodes one envelope; the payload CRC32 is recomputed, not trusted. */
+    /**
+     * Encodes one envelope, serializing the supplied payload CRC32 without recomputing it.
+     * [decode] validates that CRC against the received payload.
+     */
     public fun encode(frame: TransferFrame): ByteArray {
         val session = frame.sessionId?.value?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         val transfer = frame.transferId?.value?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
