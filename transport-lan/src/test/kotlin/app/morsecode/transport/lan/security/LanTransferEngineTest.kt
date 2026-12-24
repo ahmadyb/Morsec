@@ -351,9 +351,18 @@ class LanTransferEngineTest {
         val spec = h.spec("cancel-file", "cancel.bin", data)
         runBlocking { assertEquals(LanTransferCommandResult.Done, h.sender.enqueueOutbound(spec)) }
         val identity = PartialIdentity.of(spec.transferId, DestinationStrategy.APP_PRIVATE)
-        awaitState("receiver confirmed beyond first chunk with partial present") {
-            (h.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L) >= 65_536L &&
-                h.receiverPartials.fileFor(identity).exists()
+        try {
+            awaitState("receiver confirmed beyond first chunk with partial present") {
+                (h.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L) >= 65_536L &&
+                    h.receiverPartials.fileFor(identity).exists()
+            }
+        } catch (failure: AssertionError) {
+            val partial = h.receiverPartials.fileFor(identity)
+            throw AssertionError(
+                "timed out waiting for receiver progress; partialExists=${partial.exists()} " +
+                    "partialLength=${if (partial.exists()) partial.length() else -1L}; ${h.diagnose(spec.transferId)}",
+                failure,
+            )
         }
 
         runBlocking {
