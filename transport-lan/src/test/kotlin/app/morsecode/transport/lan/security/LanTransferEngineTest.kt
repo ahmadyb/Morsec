@@ -239,8 +239,18 @@ class LanTransferEngineTest {
     }
 
     private fun awaitCompleted(session: LanTransferSession, transferId: TransferId) {
-        awaitState("$transferId COMPLETED") {
-            session.snapshot(transferId)?.state == TransferState.COMPLETED
+        try {
+            awaitState("$transferId COMPLETED") {
+                session.snapshot(transferId)?.state == TransferState.COMPLETED
+            }
+        } catch (failure: AssertionError) {
+            val snapshot = session.snapshot(transferId)
+            throw AssertionError(
+                "timed out waiting for $transferId COMPLETED; last snapshot: " +
+                    "${snapshot?.state} confirmed=${snapshot?.confirmedBytes}/${snapshot?.totalBytes} " +
+                    "failure=${snapshot?.failure} open=${session.isOpen()}",
+                failure,
+            )
         }
         assertEquals(TransferState.COMPLETED, session.snapshot(transferId)?.state)
     }
@@ -315,7 +325,10 @@ class LanTransferEngineTest {
             (h.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L) >= 65_536L
         }
         val identity = PartialIdentity.of(spec.transferId, DestinationStrategy.APP_PRIVATE)
-        assertTrue(h.receiverPartials.fileFor(identity).exists())
+        assertTrue(
+            "partial exists while receiving; confirmed=${h.receiver.snapshot(spec.transferId)?.confirmedBytes}",
+            h.receiverPartials.fileFor(identity).exists(),
+        )
 
         runBlocking {
             assertEquals(
@@ -325,8 +338,14 @@ class LanTransferEngineTest {
         }
         awaitState("receiver CANCELLED") { h.receiver.snapshot(spec.transferId)?.state == TransferState.CANCELLED }
         awaitState("sender CANCELLED") { h.sender.snapshot(spec.transferId)?.state == TransferState.CANCELLED }
-        assertFalse(h.receiverPartials.fileFor(identity).exists())
-        assertFalse(File(h.receivedDirBack, "cancel.bin").exists())
+        assertFalse(
+            "partial deleted by inbound cancel; receiver=${h.receiver.snapshot(spec.transferId)?.state}",
+            h.receiverPartials.fileFor(identity).exists(),
+        )
+        assertFalse(
+            "cancelled file never published",
+            File(h.receivedDirBack, "cancel.bin").exists(),
+        )
     }
 
     @Test

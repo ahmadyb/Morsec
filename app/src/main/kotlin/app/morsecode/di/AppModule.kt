@@ -2,6 +2,7 @@ package app.morsecode.di
 
 import android.content.Context
 import android.content.res.Resources
+import app.morsecode.transfer.PairingPromptState
 import app.morsecode.R
 import app.morsecode.core.model.MorseFormatters
 import app.morsecode.core.model.UnitLabels
@@ -39,13 +40,14 @@ public object AppModule {
         MorseFormatters(Locale.getDefault(), units)
 
     /**
-     * Until the pairing screen exists this is the inert prompter: pairing questions are shown
-     * nowhere and answered by nobody, so pairing fails closed at its deadline rather than ever
-     * approving by default. The screen's prompter replaces this binding, not the protocol.
+     * The pairing prompts' UI state is the process-wide [PairingPromptState] singleton (built
+     * by its own `@Inject` constructor); this binding merely exposes that same instance as the
+     * transport's prompter seam, so the provider and the screens share one prompt holder. It
+     * answers nothing on its own -- an unanswered prompt expires.
      */
     @Provides
     @Singleton
-    public fun provideLanPairingPrompter(): LanPairingPrompter = LanPairingPrompter.None
+    public fun provideLanPairingPrompter(state: PairingPromptState): LanPairingPrompter = state
 }
 
 internal class AndroidUnitLabels(private val resources: Resources) : UnitLabels {

@@ -205,6 +205,11 @@ const PAYLOAD_CHAIN_FILES = new Set([
   PAYLOAD_AUTHORITY_PATH,
   PAYLOAD_CONTROL_CHANNEL_PATH,
   MULTIPLEXER_PATH,
+  // The app-side coordinator is the one production caller allowed to open a
+  // surrendered transfer session and enqueue outbound deliveries. It owns no
+  // framing, derives no key and opens no socket; it composes the already-
+  // paired session with the engine facade, nothing more.
+  'app/src/main/kotlin/app/morsecode/transfer/LanTransferCoordinator.kt',
 ]);
 
 /** Every production file that may mention payload state at all. */
@@ -2219,9 +2224,11 @@ function verify() {
     .filter((f) => composesStorageWithTransport(f.text))
     .map((f) => f.path);
   check(
-    'only the transfer engine files compose the storage module with the transport module',
-    compositions.length === 2 &&
-      compositions.includes(PAYLOAD_ENGINE_PATH) && compositions.includes(PAYLOAD_PORTS_PATH),
+    'only the transfer engine files and the app coordinator compose the storage module with the transport module',
+    compositions.length === 3 &&
+      compositions.includes(PAYLOAD_ENGINE_PATH) &&
+      compositions.includes(PAYLOAD_PORTS_PATH) &&
+      compositions.includes('app/src/main/kotlin/app/morsecode/transfer/LanTransferCoordinator.kt'),
     compositions.join(', ') || 'no composition site',
   );
 

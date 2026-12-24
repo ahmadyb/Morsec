@@ -308,9 +308,26 @@ internal class LanTransferDestinationPort(
 
     private fun openAt(offset: Long): PortResult<Unit> {
         if (closed.get() || !lease.live()) return PortResult.Cancelled
+        // A resume or retry reopens this destination at its confirmed offset while the
+        // previous session is still live: that session's file holds written-but-
+        // unconfirmed residue past the frontier, which the fresh open truncates back
+        // to the durable frontier. Session close never deletes the partial, so the
+        // detach below cannot lose acknowledged bytes.
         synchronized(ownershipLock) {
             if (closed.get()) return PortResult.Cancelled
-            if (session != null || opening) return PortResult.Failed(destinationFailure())
+            if (opening) return PortResult.Failed(destinationFailure())
+            val current = session
+            if (current != null && !commitAttempted) {
+                // Close, never abort: session close keeps the partial file, and the
+                // fresh open below truncates any written-but-uncheckpointed residue
+                // back to the durable frontier. checkpointMayHavePersisted must not
+                // block this: it is set by the first checkpoint and would otherwise
+                // refuse every post-first-chunk resume.
+                session = null
+                verificationSource = null
+                runCatching { current.close() }
+            }
+            if (session != null) return PortResult.Failed(destinationFailure())
             opening = true
         }
         // Do not hold the ownership lock across a potentially blocking open.
@@ -332,6 +349,10 @@ internal class LanTransferDestinationPort(
                 } else {
                     session = opened.session
                     verificationSource = parts.verificationSource
+                    // The flag tracks the live session only: a checkpoint that may
+                    // have persisted against the detached predecessor says nothing
+                    // about this session's bytes.
+                    checkpointMayHavePersisted = false
                     PortResult.Success(Unit)
                 }
             }
