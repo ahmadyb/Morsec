@@ -403,6 +403,20 @@ public class LanTransferSession internal constructor(
     @Volatile private var deadline: MonotonicSocketDeadline? = null
     @Volatile private var worker: Thread? = null
 
+    /**
+     * Why the worker loop ended, as a stable code (a session-failure id or a
+     * site name -- never exception text, which can carry peer-controlled
+     * bytes). First cause wins. Diagnostics and tests read this; the wire
+     * never sees it.
+     */
+    @Volatile
+    internal var exitReason: String? = null
+        private set
+
+    private fun noteExit(reason: String) {
+        if (exitReason == null) exitReason = reason
+    }
+
     internal fun startDeadline() {
         val now = clock.nowMillis()
         val socketDeadline = MonotonicSocketDeadline(
@@ -467,6 +481,7 @@ public class LanTransferSession internal constructor(
 
     private fun requestStop() {
         if (stopping.compareAndSet(false, true)) {
+            noteExit("stop_requested")
             runCatching { deadline?.complete() }
             runCatching { mux.close() }
         }
@@ -487,10 +502,14 @@ public class LanTransferSession internal constructor(
                 if (peerDone && deliveries.values.none { it.isActive() } &&
                     deliveries.values.none { it.state() == TransferState.QUEUED }
                 ) {
+                    noteExit("peer_session_complete")
                     break
                 }
                 val now = clock.nowMillis()
-                if (!lease.live()) break
+                if (!lease.live()) {
+                    noteExit("lease_expired")
+                    break
+                }
                 // A per-record budget, never a poll: the multiplexer terminates
                 // the channel if a deadline expires after consuming part of a
                 // record, so short polls kill sessions on fragmented records.
@@ -507,7 +526,8 @@ public class LanTransferSession internal constructor(
                     is LanMultiplexedReceive.Payload -> {
                         try {
                             dispatchPayload(received.frame)
-                        } catch (_: Exception) {
+                        } catch (failure: Exception) {
+                            noteExit("dispatch_" + failure.javaClass.simpleName)
                             break
                         } finally {
                             received.frame.payload.fill(0)
@@ -517,22 +537,36 @@ public class LanTransferSession internal constructor(
                         val type = received.record.type
                         try {
                             onControl(received.record)
-                        } catch (_: Exception) {
+                        } catch (failure: Exception) {
                             received.record.clearSensitive()
+                            noteExit("control_" + failure.javaClass.simpleName)
                             break
                         }
                         received.record.clearSensitive()
-                        if (type == SecureRecordType.SESSION_CLOSE) break
+                        if (type == SecureRecordType.SESSION_CLOSE) {
+                            noteExit("session_close_record")
+                            break
+                        }
                     }
-                    is LanMultiplexedReceive.TimedOut -> if (!received.streamUsable) break
-                    is LanMultiplexedReceive.Refused -> break
+                    is LanMultiplexedReceive.TimedOut -> if (!received.streamUsable) {
+                        noteExit("timed_out_unusable")
+                        break
+                    }
+                    is LanMultiplexedReceive.Refused -> {
+                        noteExit("refused_" + received.failure.code.id)
+                        break
+                    }
                     // A usable cancellation is the command wakeup: loop back and
                     // drain the queue. An unusable one means a record was cut in
                     // half, which no resynchronisation can repair.
-                    is LanMultiplexedReceive.Cancelled -> if (!received.streamUsable) break
+                    is LanMultiplexedReceive.Cancelled -> if (!received.streamUsable) {
+                        noteExit("cancelled_unusable")
+                        break
+                    }
                 }
             }
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            noteExit("loop_" + failure.javaClass.simpleName)
             // Fail closed: whatever went wrong, teardown below folds every
             // delivery back to its durable confirmed frontier.
         } finally {

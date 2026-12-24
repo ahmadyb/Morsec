@@ -234,7 +234,7 @@ class LanTransferEngineTest {
                 val snapshot = session.snapshot(transferId)
                 val tail = synchronized(history) { history.takeLast(6).joinToString(" -> ") }
                 return "$name[state=${snapshot?.state} confirmed=${snapshot?.confirmedBytes}/${snapshot?.totalBytes} " +
-                    "failure=${snapshot?.failure} open=${session.isOpen()} hist=$tail]"
+                    "failure=${snapshot?.failure} open=${session.isOpen()} exit=${session.exitReason} hist=$tail]"
             }
             return side("sender", sender, senderHistory) + " " + side("receiver", receiver, receiverHistory)
         }
