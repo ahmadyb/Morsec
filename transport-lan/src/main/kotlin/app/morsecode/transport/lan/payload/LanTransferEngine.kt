@@ -42,6 +42,7 @@ import app.morsecode.core.transfer.session.PairableControlSession
 import app.morsecode.transport.lan.TransferSurrenderingSession
 import app.morsecode.core.transfer.session.SecureControlRecord
 import app.morsecode.core.transfer.session.SecureRecordType
+import app.morsecode.core.transfer.session.SecureSessionLimits
 import app.morsecode.transport.lan.security.AuthenticatedControlAuthority
 import app.morsecode.transport.lan.security.DeadlineScheduler
 import app.morsecode.transport.lan.security.LanMultiplexedReceive
@@ -396,6 +397,7 @@ public class LanTransferSession internal constructor(
     private val pendingHandshakes = LinkedHashMap<TransferId, TransferFrame>()
     private val pendingMetadata = LinkedHashMap<TransferId, TransferFrame>()
     private val pendingResumeIds = LinkedHashSet<TransferId>()
+    private val pendingPauseIds = LinkedHashSet<TransferId>()
     private val sequence = AtomicLong(0L)
     @Volatile private var peerDone: Boolean = false
     @Volatile private var deadline: MonotonicSocketDeadline? = null
@@ -477,6 +479,7 @@ public class LanTransferSession internal constructor(
             while (!stopping.get()) {
                 drainCommands()
                 processPendingResumes()
+                processPendingPauses()
                 tryStartPendingInbound()
                 driveOutbound()
                 cleanupTerminals()
@@ -488,7 +491,18 @@ public class LanTransferSession internal constructor(
                 }
                 val now = clock.nowMillis()
                 if (!lease.live()) break
-                val readDeadline = minOf(now + POLL_MILLIS, expiresAtElapsedMillis)
+                // A per-record budget, never a poll: the multiplexer terminates
+                // the channel if a deadline expires after consuming part of a
+                // record, so short polls kill sessions on fragmented records.
+                // The trade-off is command latency while the peer is silent:
+                // submissions drain at the next record boundary or budget
+                // expiry, never mid-record. (Waking the read through the mux's
+                // cancellation hook would race arriving records: cancellation
+                // inside a record is terminal by design.)
+                val readDeadline = minOf(
+                    now + SecureSessionLimits.CONTROL_RECORD_IO_TIMEOUT_MILLIS,
+                    expiresAtElapsedMillis,
+                )
                 when (val received = mux.receiveNext(readDeadline)) {
                     is LanMultiplexedReceive.Payload -> {
                         try {
@@ -512,7 +526,10 @@ public class LanTransferSession internal constructor(
                     }
                     is LanMultiplexedReceive.TimedOut -> if (!received.streamUsable) break
                     is LanMultiplexedReceive.Refused -> break
-                    is LanMultiplexedReceive.Cancelled -> break
+                    // A usable cancellation is the command wakeup: loop back and
+                    // drain the queue. An unusable one means a record was cut in
+                    // half, which no resynchronisation can repair.
+                    is LanMultiplexedReceive.Cancelled -> if (!received.streamUsable) break
                 }
             }
         } catch (_: Exception) {
@@ -638,9 +655,45 @@ public class LanTransferSession internal constructor(
 
     private fun executePause(transferId: TransferId): LanTransferCommandResult {
         val delivery = activeDelivery(transferId) ?: return refused(LanTransferRefusal.UNKNOWN_TRANSFER)
+        // Pausing a sender mid-chunk would strand its confirmed offset behind
+        // the receiver's (the in-flight chunk is checkpointed before the PAUSE
+        // frame is read), and the later RESUME would arrive regressed. Park
+        // the pause until the in-flight ACK lands, then pause quiescent:
+        // driveOutbound sends nothing while a pause is parked.
+        if (isMidFlightOutbound(delivery)) {
+            pendingPauseIds += transferId
+            return LanTransferCommandResult.Done
+        }
+        return performPause(delivery)
+    }
+
+    private fun performPause(delivery: Delivery): LanTransferCommandResult {
         val result = delivery.runtime?.pause() ?: return refused(LanTransferRefusal.INVALID_STATE)
         afterRuntime(delivery, result)
         return if (result is SingleFileResult.Refused) refused(LanTransferRefusal.INVALID_STATE) else LanTransferCommandResult.Done
+    }
+
+    private fun isMidFlightOutbound(delivery: Delivery): Boolean {
+        if (delivery.direction != SessionDirection.OUTBOUND) return false
+        val snapshot = delivery.runtime?.snapshot() ?: return false
+        return snapshot.state == TransferState.SENDING &&
+            snapshot.optimisticBytes != snapshot.confirmedBytes
+    }
+
+    private fun processPendingPauses() {
+        if (pendingPauseIds.isEmpty()) return
+        val iterator = pendingPauseIds.iterator()
+        while (iterator.hasNext()) {
+            val transferId = iterator.next()
+            val delivery = activeDelivery(transferId)
+            if (delivery == null) {
+                iterator.remove()
+                continue
+            }
+            if (isMidFlightOutbound(delivery)) continue
+            iterator.remove()
+            performPause(delivery)
+        }
     }
 
     private fun executeResume(transferId: TransferId): LanTransferCommandResult {
@@ -705,6 +758,16 @@ public class LanTransferSession internal constructor(
     }
 
     private fun driveOutbound() {
+        // A parked pause means the active sender is waiting for its in-flight
+        // ACK: sending the next chunk now would only widen the offset gap the
+        // pause is waiting to close.
+        if (deliveries.values.any {
+                it.direction == SessionDirection.OUTBOUND && it.isActive() &&
+                    it.transferId in pendingPauseIds
+            }
+        ) {
+            return
+        }
         var guard = 0
         while (!stopping.get() && guard++ < MAX_DRIVE_PASSES) {
             val active = deliveries.values
@@ -981,6 +1044,7 @@ public class LanTransferSession internal constructor(
         pendingHandshakes.remove(delivery.transferId)
         pendingMetadata.remove(delivery.transferId)
         pendingResumeIds.remove(delivery.transferId)
+        pendingPauseIds.remove(delivery.transferId)
         val runtime = delivery.runtime
         if (runtime != null) {
             runCatching { runtime.cancel() }
@@ -1032,7 +1096,6 @@ public class LanTransferSession internal constructor(
         "LanTransferSession(session=[redacted], open=${!stopping.get()}, deliveries=${deliveries.size})"
 
     private companion object {
-        const val POLL_MILLIS: Long = 50L
         const val COMMAND_QUEUE_CAPACITY: Int = 128
         const val MAX_PENDING_INBOUND: Int = 4
         const val MAX_DRIVE_PASSES: Int = 65
