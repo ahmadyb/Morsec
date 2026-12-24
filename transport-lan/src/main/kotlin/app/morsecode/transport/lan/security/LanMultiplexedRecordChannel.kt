@@ -178,6 +178,14 @@ internal class LanMultiplexedRecordChannel(
 
     fun isOpen(): Boolean = !closed.get()
 
+    /** Diagnostics only: the typed code that ended this channel, if any. Never sent on the wire. */
+    internal fun terminalCodeForDiagnostics(): String? = terminal.get()?.code?.id
+
+    /** Diagnostics only: which record part the reader was last assembling. */
+    @Volatile private var readStageForDiagnostics: String = "prefix"
+
+    internal fun diagnosticReadStage(): String = readStageForDiagnostics
+
     // --- receive ---------------------------------------------------------------------------------
 
     /**
@@ -238,6 +246,7 @@ internal class LanMultiplexedRecordChannel(
         prefix: ByteArray,
         deadlineElapsedMillis: Long,
     ): LanMultiplexedReceive {
+        readStageForDiagnostics = "control_header"
         val header = ByteArray(SecureRecordCodec.HEADER_SIZE_BYTES)
         prefix.copyInto(header)
         val restOfHeader = SecureRecordCodec.HEADER_SIZE_BYTES - PREFIX_BYTES
@@ -262,6 +271,7 @@ internal class LanMultiplexedRecordChannel(
                 terminate(SessionFailureCode.SECURE_SESSION_RECORD_INVALID),
             )
         }
+        readStageForDiagnostics = "control_body"
         val frameSize = decodedHeader.frameLength
         val frame = ByteArray(frameSize)
         header.copyInto(frame)
@@ -320,6 +330,7 @@ internal class LanMultiplexedRecordChannel(
         prefix: ByteArray,
         deadlineElapsedMillis: Long,
     ): LanMultiplexedReceive {
+        readStageForDiagnostics = "payload_header"
         val header = ByteArray(LanPayloadRecordFormat.PAYLOAD_RECORD_HEADER_BYTES)
         prefix.copyInto(header)
         val restOfHeader = LanPayloadRecordFormat.PAYLOAD_RECORD_HEADER_BYTES - PREFIX_BYTES
@@ -344,6 +355,7 @@ internal class LanMultiplexedRecordChannel(
                 terminate(SessionFailureCode.SECURE_SESSION_RECORD_INVALID),
             )
         }
+        readStageForDiagnostics = "payload_body"
         val total = recordSize.toInt()
         val record = ByteArray(total)
         header.copyInto(record)

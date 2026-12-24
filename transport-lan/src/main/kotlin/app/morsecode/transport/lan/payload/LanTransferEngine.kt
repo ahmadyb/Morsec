@@ -417,6 +417,12 @@ public class LanTransferSession internal constructor(
         if (exitReason == null) exitReason = reason
     }
 
+    /** Diagnostics only: why the multiplexer ended, if it has. Never sent on the wire. */
+    internal val muxTerminalCode: String? get() = mux.terminalCodeForDiagnostics()
+
+    /** Diagnostics only: which record part the reader was last assembling. */
+    internal val muxReadStage: String get() = mux.diagnosticReadStage()
+
     internal fun startDeadline() {
         val now = clock.nowMillis()
         val socketDeadline = MonotonicSocketDeadline(
@@ -1107,6 +1113,9 @@ public class LanTransferSession internal constructor(
             override fun send(frame: TransferFrame): PortResult<Unit> {
                 if (stopping.get() || !lease.live()) return PortResult.Cancelled
                 val result = mux.sendPayloadFrame(frame)
+                if (result is LanMultiplexedSend.Refused) {
+                    noteExit("send_refused_" + result.failure.code.id)
+                }
                 if (!lease.live()) return PortResult.Indeterminate
                 // A refused write may have sent part or all of the record.
                 return if (result is LanMultiplexedSend.Sent) PortResult.Success(Unit) else PortResult.Indeterminate
