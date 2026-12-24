@@ -48,7 +48,7 @@ const pinned = {
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
-  production: '53bba55999294ba10edb0eab654d7541a062985c8841d91a4993a50c914b4774',
+  production: 'bd73b37dd8c0df29525c4915f1d22559536a4c422b7e5b3a61e398aa88f09646',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

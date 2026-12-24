@@ -72,7 +72,6 @@ import app.morsecode.core.transfer.session.MAX_DISPLAY_NAME_BYTES
 import app.morsecode.transport.lan.discovery.LanBeacon
 import app.morsecode.transport.lan.discovery.LanBeaconCodec
 import app.morsecode.transport.lan.discovery.LanBeaconDecodeResult
-import app.morsecode.transport.lan.security.SecureLanControlChannel
 import app.morsecode.transport.lan.security.SecureLanPairingCoordinator
 import app.morsecode.transport.lan.security.SecurePairingRunResult
 import java.io.DataInputStream

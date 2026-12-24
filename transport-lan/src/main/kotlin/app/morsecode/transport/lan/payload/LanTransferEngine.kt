@@ -789,6 +789,12 @@ public class LanTransferSession internal constructor(
             return
         }
         val transferId = frame.transferId
+        if (transferId == null) {
+            // Every payload frame except SESSION_COMPLETE names its delivery;
+            // a nameless one cannot be routed and stops the session.
+            requestStop()
+            return
+        }
         when (payload) {
             is FramePayload.Handshake -> {
                 val delivery = deliveries[transferId]?.takeIf { !it.cleaned.get() }
@@ -911,7 +917,7 @@ public class LanTransferSession internal constructor(
             return PublicationOutcome.Failed(TransferStorageError.Io("publish"))
         }
         val target = lanCollisionFreeReceivedFile(receivedDir, displayName)
-        try {
+        return try {
             if (partial.renameTo(target)) {
                 if (target.length() == totalBytes) return PublicationOutcome.Published
                 target.delete()

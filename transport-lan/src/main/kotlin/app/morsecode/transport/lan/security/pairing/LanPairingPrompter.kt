@@ -156,7 +156,7 @@ internal class LanPairingPrompterAdapter(
         )
     }
 
-    override fun onCodeEntryRequired(challenge: EnteredCodeChallenge, attemptOrdinal: Int) {
+    override fun onEnteredCodeRequired(challenge: EnteredCodeChallenge, attemptOrdinal: Int) {
         delegate.onCodeEntryRequired(
             LanCodeEntryPrompt(
                 handle = handleFor(challenge),
