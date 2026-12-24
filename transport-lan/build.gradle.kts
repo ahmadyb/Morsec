@@ -73,6 +73,11 @@ kotlin {
 dependencies {
     api(project(":core-model"))
     api(project(":core-transfer"))
+    // Production payload adapters (the LAN transfer engine's source and
+    // destination ports) bind the transfer core to core-storage's typed
+    // readers and destination sessions. The dependency is one-way:
+    // core-storage never depends on this module.
+    implementation(project(":core-storage"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)

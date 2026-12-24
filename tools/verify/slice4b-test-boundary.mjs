@@ -101,8 +101,11 @@ function testOnlySourceSets(files) {
   const references = [...build.matchAll(/[^\n]*src\/sharedTest\/kotlin[^\n]*/g)].map(m => m[0].trim());
   const allowed = configs.map(c => `getByName("${c}").java.srcDir("src/sharedTest/kotlin")`);
   const dependencyLines = build.split('\n').filter(line => /project\(\s*["']:core-(?:storage|data)["']\s*\)/.test(line)).map(line => line.trim());
+  // The production engine adds exactly one implementation line for storage;
+  // data stays test-only. Any other production dependency is a new boundary.
   const expectedDependencies = ['testImplementation', 'androidTestImplementation'].flatMap(c =>
-    ['storage', 'data'].map(m => `${c}(project(":core-${m}"))`)).sort();
+    ['storage', 'data'].map(m => `${c}(project(":core-${m}"))`))
+    .concat('implementation(project(":core-storage"))').sort();
   const productionClean = [...files].filter(([p]) => isProduction(p)).every(([, value]) =>
     !/Slice4b|app\.morsecode\.core\.storage\.test\.slice4b\.provider/.test(value));
   return shared.join('\n') === expected.join('\n') && references.sort().join('\n') === allowed.sort().join('\n') &&
@@ -251,7 +254,7 @@ function ciEvidence(files) {
     apkFixtures.includes('test_composition_provider_and_test_only_code_are_required_and_isolated');
 }
 const rules = [
-  ['only two shared test sources; production source and dependencies remain isolated', testOnlySourceSets],
+  ['only two shared test sources; production depends on storage only through the engine', testOnlySourceSets],
   ['test provider is private, same-UID, bounded and cleaned up', privateProvider],
   ['one real authority claim, typed mux reader, deadline and whole-owner teardown', realClaimAndSingleReader],
   ['typed runtime copies and validates every frame before parsing', typedFrames],

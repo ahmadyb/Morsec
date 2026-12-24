@@ -1,0 +1,932 @@
+package app.morsecode.transport.lan.payload
+
+import app.morsecode.core.model.SessionDirection
+import app.morsecode.core.model.TransferState
+import app.morsecode.core.storage.transfer.AppPrivatePartialStore
+import app.morsecode.core.storage.transfer.DestinationPublisher
+import app.morsecode.core.storage.transfer.DestinationStrategy
+import app.morsecode.core.storage.transfer.PartialIdentity
+import app.morsecode.core.storage.transfer.PublicationOutcome
+import app.morsecode.core.storage.transfer.SourceFingerprint
+import app.morsecode.core.storage.transfer.SourceReadResult
+import app.morsecode.core.storage.transfer.TransferSource
+import app.morsecode.core.storage.transfer.TransferStorageError
+import app.morsecode.core.storage.transfer.TypedSourceOpen
+import app.morsecode.core.storage.transfer.TypedSourceReader
+import app.morsecode.core.transfer.identity.BatchId
+import app.morsecode.core.transfer.identity.ChunkSize
+import app.morsecode.core.transfer.identity.FileId
+import app.morsecode.core.transfer.identity.ProtocolVersion
+import app.morsecode.core.transfer.identity.RelativeTransferPath
+import app.morsecode.core.transfer.identity.SessionId
+import app.morsecode.core.transfer.identity.TransferId
+import app.morsecode.core.transfer.integrity.Sha256Accumulator
+import app.morsecode.core.transfer.integrity.Sha256Digest
+import app.morsecode.core.transfer.model.TransferFileDescriptor
+import app.morsecode.core.transfer.model.TransferSnapshot
+import app.morsecode.core.transfer.persistence.StoreReadResult
+import app.morsecode.core.transfer.persistence.TransferSnapshotStore
+import app.morsecode.core.transfer.protocol.FramePayload
+import app.morsecode.core.transfer.protocol.FramePayloads
+import app.morsecode.core.transfer.protocol.PayloadResult
+import app.morsecode.core.transfer.protocol.TransferFrame
+import app.morsecode.core.transfer.runtime.PortResult
+import app.morsecode.core.transfer.runtime.SingleFileObserver
+import app.morsecode.core.transfer.runtime.SingleFileResult
+import app.morsecode.core.transfer.runtime.SingleFileRole
+import app.morsecode.core.transfer.runtime.SingleFileRuntime
+import app.morsecode.core.transfer.runtime.SingleFileTransport
+import app.morsecode.core.transfer.command.TransferCommand
+import app.morsecode.core.transfer.session.MonotonicClock
+import app.morsecode.core.transfer.session.SecureControlRecord
+import app.morsecode.core.transfer.session.SecureRecordType
+import app.morsecode.transport.lan.security.AuthenticatedControlAuthority
+import app.morsecode.transport.lan.security.DeadlineScheduler
+import app.morsecode.transport.lan.security.LanMultiplexedReceive
+import app.morsecode.transport.lan.security.LanMultiplexedRecordChannel
+import app.morsecode.transport.lan.security.LanMultiplexedSend
+import app.morsecode.transport.lan.security.MonotonicSocketDeadline
+import app.morsecode.transport.lan.security.SharedDeadlineScheduler
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Socket
+import java.util.concurrent.CompletableDeferred
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/*
+ * The production LAN transfer engine. One authenticated control authority is
+ * claimed exactly once by [LanTransferEngine.attach]; the payload key schedule
+ * it carries becomes the only payload capability, and the claimed record layer
+ * becomes the control half of one multiplexed channel over the same socket.
+ * Nothing here manufactures authority: without a live claim there is no
+ * session, no runtime and no frame path.
+ *
+ * Threading: the session owns one worker thread. Every runtime call, snapshot
+ * store call and storage call runs on it; the public suspend API only posts
+ * commands to a bounded queue. The worker is the sole socket reader (through
+ * the multiplexer's receiveNext) and drives outbound chunks between receives,
+ * so one outbound and one inbound delivery stream at a time while both
+ * directions progress. Listener callbacks run on the worker thread and must
+ * be fast and non-blocking.
+ */
+
+/** Why a command was refused. Refusals never mutate a delivery. */
+public enum class LanTransferRefusal {
+    public SESSION_CLOSED,
+    public QUEUE_FULL,
+    public UNKNOWN_TRANSFER,
+    public SOURCE_CHANGED,
+    public UNSUPPORTED_PROFILE,
+    public INVALID_STATE,
+}
+
+/** The outcome of one engine command. */
+public sealed interface LanTransferCommandResult {
+    public data object Done : LanTransferCommandResult
+    public data class Refused(public val code: LanTransferRefusal) : LanTransferCommandResult
+}
+
+/**
+ * Everything needed to offer one outbound file. [expectedSha256] is the
+ * whole-file digest the descriptor advertises (see [lanSha256OfSource]);
+ * [storedFingerprint] is the source fingerprint captured when the file was
+ * picked, revalidated on every open and again before any resume seek.
+ */
+public class LanOutboundSpec(
+    public val transferId: TransferId,
+    public val batchId: BatchId,
+    public val fileId: FileId,
+    public val displayName: String,
+    public val relativePath: RelativeTransferPath,
+    public val mimeType: String,
+    public val lastModifiedEpochMillis: Long?,
+    public val totalBytes: Long,
+    public val expectedSha256: Sha256Digest,
+    public val source: TransferSource,
+    public val storedFingerprint: SourceFingerprint,
+) {
+    override fun toString(): String = "LanOutboundSpec([redacted])"
+}
+
+/** Reads a whole source once and returns its SHA-256, or null when it cannot be read fully. */
+public fun lanSha256OfSource(source: TransferSource): Sha256Digest? {
+    val opened = try { TypedSourceReader.openAt(source, 0L) } catch (_: Exception) { return null }
+    val reader = (opened as? TypedSourceOpen.Opened)?.reader ?: return null
+    val accumulator = Sha256Accumulator()
+    val buffer = ByteArray(64 * 1024)
+    return try {
+        while (true) {
+            when (val result = reader.read(buffer, 0, buffer.size)) {
+                is SourceReadResult.Data -> accumulator.update(buffer, 0, result.count)
+                SourceReadResult.EndOfSource -> return accumulator.digest()
+                is SourceReadResult.Failure -> return null
+            }
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { reader.close() }
+    }
+}
+
+/** Makes the deadline and multiplexer share one physical close of the authenticated socket. */
+private class LanOwnedSocket(private val delegate: Socket) : Socket() {
+    private val closedOnce = AtomicBoolean(false)
+    override fun getInputStream(): InputStream = delegate.getInputStream()
+    override fun getOutputStream(): OutputStream = delegate.getOutputStream()
+    override fun setSoTimeout(timeout: Int) { delegate.soTimeout = timeout }
+    override fun getSoTimeout(): Int = delegate.soTimeout
+    override fun setSoLinger(on: Boolean, linger: Int) { delegate.setSoLinger(on, linger) }
+    override fun shutdownInput() = delegate.shutdownInput()
+    override fun shutdownOutput() = delegate.shutdownOutput()
+    override fun isClosed(): Boolean = closedOnce.get() || delegate.isClosed
+    override fun close() {
+        if (!closedOnce.compareAndSet(false, true)) return
+        runCatching { delegate.close() }
+    }
+}
+
+/**
+ * Claims authenticated sessions and runs transfer engines over them. The
+ * engine is transport-facing only: which peer, which files and which pairing
+ * produced the authority are the caller's facts, carried into specs.
+ *
+ * [listener] receives every observer notification snapshot on the session
+ * worker thread; it must be fast, non-blocking and must not call back into
+ * the session synchronously.
+ */
+internal class LanTransferEngine(
+    private val store: TransferSnapshotStore,
+    private val partialStore: AppPrivatePartialStore,
+    private val receivedDir: File,
+    private val clock: MonotonicClock,
+    private val scheduler: DeadlineScheduler = SharedDeadlineScheduler,
+    private val listener: (TransferSnapshot) -> Unit = {},
+) {
+    /**
+     * Claims [authority] once and starts a transfer session over [socket].
+     * Any refusal spends the authority and closes the socket: the caller must
+     * treat a null result as "this authenticated session carries no payload",
+     * never retry the same authority.
+     */
+    fun attach(
+        authority: AuthenticatedControlAuthority,
+        socket: Socket,
+        onControl: (SecureControlRecord) -> Unit,
+    ): LanTransferSession? {
+        val ownedSocket = LanOwnedSocket(socket)
+        var capability: LanPayloadKeySchedule? = null
+        var mux: LanMultiplexedRecordChannel? = null
+        fun refused(): LanTransferSession? {
+            runCatching { mux?.close() }
+            runCatching { capability?.close() }
+            runCatching { authority.close() }
+            runCatching { ownedSocket.close() }
+            return null
+        }
+        try {
+            val claimed = authority.claim() ?: return refused()
+            val keys = claimed.payload ?: return refused()
+            capability = keys
+            val now = clock.nowMillis()
+            if (now < 0L || now >= claimed.expiresAtElapsedMillis) return refused()
+            if (claimed.recordLayer.sessionId != keys.sessionId ||
+                keys.expiryElapsedMillis != claimed.expiresAtElapsedMillis
+            ) return refused()
+            val payloadLayer = keys.claimRecordLayer() ?: return refused()
+            val channel = LanMultiplexedRecordChannel(
+                socket = ownedSocket, controlLayer = claimed.recordLayer, payloadLayer = payloadLayer,
+                role = keys.localRole, clock = clock, expiresAtElapsedMillis = claimed.expiresAtElapsedMillis,
+            )
+            mux = channel
+            val lease = LanTransferLease(authority, channel, clock, claimed.expiresAtElapsedMillis)
+            val session = LanTransferSession(
+                authority = authority, capability = keys, socket = ownedSocket, mux = channel,
+                lease = lease, clock = clock, scheduler = scheduler,
+                store = store, partialStore = partialStore, receivedDir = receivedDir,
+                logicalSessionId = keys.sessionId, expiresAtElapsedMillis = claimed.expiresAtElapsedMillis,
+                onControl = onControl, listener = listener,
+            )
+            session.startDeadline()
+            if (!session.isOpen()) {
+                session.close()
+                return null
+            }
+            session.startWorker()
+            return session
+        } catch (_: Exception) {
+            return refused()
+        }
+    }
+}
+
+/**
+ * One claimed authenticated session running any number of queued deliveries
+ * (one outbound and one inbound streaming at a time). All mutating calls are
+ * suspending posts to the session worker; [snapshot] reads are lock-free
+ * snapshots of the last observer-reported state.
+ */
+public class LanTransferSession internal constructor(
+    private val authority: AuthenticatedControlAuthority,
+    private val capability: LanPayloadKeySchedule,
+    private val socket: LanOwnedSocket,
+    private val mux: LanMultiplexedRecordChannel,
+    private val lease: LanTransferLease,
+    private val clock: MonotonicClock,
+    private val scheduler: DeadlineScheduler,
+    private val store: TransferSnapshotStore,
+    private val partialStore: AppPrivatePartialStore,
+    private val receivedDir: File,
+    private val logicalSessionId: SessionId,
+    private val expiresAtElapsedMillis: Long,
+    private val onControl: (SecureControlRecord) -> Unit,
+    private val listener: (TransferSnapshot) -> Unit,
+) : AutoCloseable {
+
+    private sealed interface SessionCommand {
+        val deferred: CompletableDeferred<LanTransferCommandResult>
+        class EnqueueOutbound(val spec: LanOutboundSpec, override val deferred: CompletableDeferred<LanTransferCommandResult>) : SessionCommand
+        class Pause(val transferId: TransferId, override val deferred: CompletableDeferred<LanTransferCommandResult>) : SessionCommand
+        class Resume(val transferId: TransferId, override val deferred: CompletableDeferred<LanTransferCommandResult>) : SessionCommand
+        class Cancel(val transferId: TransferId, val reason: String, override val deferred: CompletableDeferred<LanTransferCommandResult>) : SessionCommand
+        class Retry(val transferId: TransferId, override val deferred: CompletableDeferred<LanTransferCommandResult>) : SessionCommand
+    }
+
+    private class Delivery(
+        val transferId: TransferId,
+        val direction: SessionDirection,
+        val sequence: Long,
+    ) {
+        @Volatile var runtime: SingleFileRuntime? = null
+        @Volatile var sourcePort: LanTransferSourcePort? = null
+        @Volatile var destinationPort: LanTransferDestinationPort? = null
+        @Volatile var lastSnapshot: TransferSnapshot? = null
+
+        /**
+         * True between this engine beginning an inbound negotiation and the
+         * peer's HANDSHAKE being fed. While true a NEGOTIATING receiver is
+         * waiting for that handshake; when false and the receiver is
+         * NEGOTIATING (reached via the peer's RESUME), the engine drives the
+         * accept itself.
+         */
+        @Volatile var awaitingHandshake: Boolean = false
+        val cleaned: AtomicBoolean = AtomicBoolean(false)
+        fun state(): TransferState? = lastSnapshot?.state
+        fun isActive(): Boolean = !cleaned.get() && state() in ACTIVE_STATES
+        companion object {
+            val ACTIVE_STATES: Set<TransferState> = setOf(
+                TransferState.NEGOTIATING, TransferState.SENDING,
+                TransferState.RECEIVING, TransferState.VERIFYING,
+            )
+        }
+    }
+
+    private val stopping = AtomicBoolean(false)
+    private val tornDown = AtomicBoolean(false)
+    private val commands = LinkedBlockingQueue<SessionCommand>(COMMAND_QUEUE_CAPACITY)
+    private val deliveries = ConcurrentHashMap<TransferId, Delivery>()
+    private val pendingHandshakes = LinkedHashMap<TransferId, TransferFrame>()
+    private val pendingMetadata = LinkedHashMap<TransferId, TransferFrame>()
+    private val pendingResumeIds = LinkedHashSet<TransferId>()
+    private val sequence = AtomicLong(0L)
+    @Volatile private var peerDone: Boolean = false
+    @Volatile private var deadline: MonotonicSocketDeadline? = null
+    @Volatile private var worker: Thread? = null
+
+    internal fun startDeadline() {
+        val now = clock.nowMillis()
+        val socketDeadline = MonotonicSocketDeadline(
+            label = "lan-transfer-authenticated-lifetime", socket = socket,
+            budgetMillis = expiresAtElapsedMillis - now, monotonicMillis = clock::nowMillis,
+            scheduler = scheduler,
+        )
+        deadline = socketDeadline
+        socketDeadline.arm { requestStop() }
+    }
+
+    internal fun startWorker() {
+        val thread = Thread({ runLoop() }, "lan-transfer-session")
+        thread.isDaemon = true
+        worker = thread
+        thread.start()
+    }
+
+    public fun isOpen(): Boolean = !stopping.get() && lease.live()
+
+    public fun snapshot(transferId: TransferId): TransferSnapshot? {
+        val delivery = deliveries[transferId] ?: return null
+        return delivery.lastSnapshot ?: delivery.runtime?.snapshot()
+    }
+
+    public fun snapshots(): List<TransferSnapshot> =
+        deliveries.values.mapNotNull { it.lastSnapshot ?: it.runtime?.snapshot() }
+
+    public suspend fun enqueueOutbound(spec: LanOutboundSpec): LanTransferCommandResult =
+        submit { SessionCommand.EnqueueOutbound(spec, it) }
+
+    public suspend fun pause(transferId: TransferId): LanTransferCommandResult =
+        submit { SessionCommand.Pause(transferId, it) }
+
+    public suspend fun resume(transferId: TransferId): LanTransferCommandResult =
+        submit { SessionCommand.Resume(transferId, it) }
+
+    public suspend fun cancel(transferId: TransferId, reason: String = ""): LanTransferCommandResult =
+        submit { SessionCommand.Cancel(transferId, reason, it) }
+
+    public suspend fun retry(transferId: TransferId): LanTransferCommandResult =
+        submit { SessionCommand.Retry(transferId, it) }
+
+    private suspend fun submit(
+        build: (CompletableDeferred<LanTransferCommandResult>) -> SessionCommand,
+    ): LanTransferCommandResult {
+        if (stopping.get() || tornDown.get()) {
+            return LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
+        }
+        val deferred = CompletableDeferred<LanTransferCommandResult>()
+        val command = build(deferred)
+        if (!commands.offer(command)) {
+            return LanTransferCommandResult.Refused(LanTransferRefusal.QUEUE_FULL)
+        }
+        if (tornDown.get() && commands.remove(command)) {
+            return LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
+        }
+        return deferred.await()
+    }
+
+    override fun close() = requestStop()
+
+    private fun requestStop() {
+        if (stopping.compareAndSet(false, true)) {
+            runCatching { deadline?.complete() }
+            runCatching { mux.close() }
+        }
+    }
+
+    // --- session worker ----------------------------------------------------
+
+    private fun runLoop() {
+        try {
+            while (!stopping.get()) {
+                drainCommands()
+                processPendingResumes()
+                tryStartPendingInbound()
+                driveOutbound()
+                cleanupTerminals()
+                if (stopping.get()) break
+                if (peerDone && deliveries.values.none { it.isActive() } &&
+                    deliveries.values.none { it.state() == TransferState.QUEUED }
+                ) {
+                    break
+                }
+                val now = clock.nowMillis()
+                if (!lease.live()) break
+                val readDeadline = minOf(now + POLL_MILLIS, expiresAtElapsedMillis)
+                when (val received = mux.receiveNext(readDeadline)) {
+                    is LanMultiplexedReceive.Payload -> {
+                        try {
+                            dispatchPayload(received.frame)
+                        } catch (_: Exception) {
+                            break
+                        } finally {
+                            received.frame.payload.fill(0)
+                        }
+                    }
+                    is LanMultiplexedReceive.Control -> {
+                        val type = received.record.type
+                        try {
+                            onControl(received.record)
+                        } catch (_: Exception) {
+                            received.record.clearSensitive()
+                            break
+                        }
+                        received.record.clearSensitive()
+                        if (type == SecureRecordType.SESSION_CLOSE) break
+                    }
+                    is LanMultiplexedReceive.TimedOut -> if (!received.streamUsable) break
+                    is LanMultiplexedReceive.Refused -> break
+                    is LanMultiplexedReceive.Cancelled -> break
+                }
+            }
+        } catch (_: Exception) {
+            // Fail closed: whatever went wrong, teardown below folds every
+            // delivery back to its durable confirmed frontier.
+        } finally {
+            stopping.set(true)
+            teardown()
+        }
+    }
+
+    private fun teardown() {
+        if (!tornDown.compareAndSet(false, true)) return
+        // Refuse everything still queued exactly once.
+        while (true) {
+            val pending = commands.poll() ?: break
+            pending.deferred.complete(LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED))
+        }
+        for (delivery in deliveries.values) {
+            if (delivery.cleaned.get()) continue
+            val runtime = delivery.runtime
+            if (runtime != null) {
+                val state = delivery.state()
+                if (state == TransferState.NEGOTIATING || state == TransferState.SENDING ||
+                    state == TransferState.RECEIVING || state == TransferState.VERIFYING
+                ) {
+                    runCatching { runtime.transportLost() }
+                }
+                runCatching { runtime.cancel() }
+                delivery.lastSnapshot = runtime.snapshot() ?: delivery.lastSnapshot
+            }
+            runCatching { delivery.destinationPort?.close() }
+            runCatching { delivery.sourcePort?.close() }
+            delivery.cleaned.set(true)
+        }
+        runCatching { deadline?.complete() }
+        runCatching { capability.close() }
+        runCatching { authority.close() }
+        runCatching { socket.close() }
+    }
+
+    private fun drainCommands() {
+        var budget = 32
+        while (budget-- > 0 && !stopping.get()) {
+            val command = commands.poll() ?: return
+            execute(command)
+        }
+    }
+
+    private fun execute(command: SessionCommand) {
+        val result = try {
+            when (command) {
+                is SessionCommand.EnqueueOutbound -> executeEnqueueOutbound(command.spec)
+                is SessionCommand.Pause -> executePause(command.transferId)
+                is SessionCommand.Resume -> executeResume(command.transferId)
+                is SessionCommand.Cancel -> executeCancel(command.transferId, command.reason)
+                is SessionCommand.Retry -> executeRetry(command.transferId)
+            }
+        } catch (_: Exception) {
+            LanTransferCommandResult.Refused(LanTransferRefusal.INVALID_STATE)
+        }
+        command.deferred.complete(result)
+    }
+
+    private fun refused(code: LanTransferRefusal): LanTransferCommandResult =
+        LanTransferCommandResult.Refused(code)
+
+    private fun executeEnqueueOutbound(spec: LanOutboundSpec): LanTransferCommandResult {
+        if (peerDone) return refused(LanTransferRefusal.SESSION_CLOSED)
+        val existing = deliveries[spec.transferId]
+        if (existing != null && !existing.cleaned.get()) return refused(LanTransferRefusal.INVALID_STATE)
+        if (spec.totalBytes < 0L || spec.source.sizeBytes != spec.totalBytes) {
+            return refused(LanTransferRefusal.SOURCE_CHANGED)
+        }
+        val candidate = TransferFileDescriptor(
+            fileId = spec.fileId, displayName = spec.displayName, relativePath = spec.relativePath,
+            mimeType = spec.mimeType, totalBytes = spec.totalBytes,
+            lastModifiedEpochMillis = spec.lastModifiedEpochMillis, isFolderArchive = false,
+            expectedSha256 = spec.expectedSha256, chunkSize = ChunkSize.DEFAULT,
+            protocolVersion = ProtocolVersion.CURRENT,
+        )
+        val loaded = try { store.loadTransfer(spec.transferId) } catch (_: Exception) { null }
+        val persisted = (loaded as? StoreReadResult.Found)?.value
+        if (persisted != null && persisted.descriptor != candidate) {
+            return refused(LanTransferRefusal.SOURCE_CHANGED)
+        }
+        val delivery = Delivery(spec.transferId, SessionDirection.OUTBOUND, sequence.getAndIncrement())
+        val sourcePort = LanTransferSourcePort(
+            spec.source, spec.storedFingerprint, spec.totalBytes, spec.expectedSha256, lease,
+        )
+        // Sender always travels with its metadata: a fresh receiver builds
+        // its delivery from the authenticated FILE_METADATA that follows the
+        // HANDSHAKE on the same ordered stream.
+        val runtime = buildRuntime(
+            delivery = delivery,
+            command = if (persisted != null) {
+                TransferCommand.Enqueue(
+                    persisted.sessionId, spec.transferId, persisted.recipientId,
+                    persisted.batchId, SessionDirection.OUTBOUND, persisted.descriptor,
+                )
+            } else {
+                TransferCommand.Enqueue(
+                    logicalSessionId, spec.transferId, null,
+                    spec.batchId, SessionDirection.OUTBOUND, candidate,
+                )
+            },
+            role = SingleFileRole.Sender(sourcePort),
+            metadataWithHandshake = true,
+            destinationPort = null,
+        )
+        delivery.runtime = runtime
+        delivery.sourcePort = sourcePort
+        deliveries[spec.transferId] = delivery
+        val result = if (persisted != null) runtime.adopt(persisted) else runtime.prepare()
+        if (result is SingleFileResult.Halted || result is SingleFileResult.Refused) {
+            deliveries.remove(spec.transferId)
+            cleanupDelivery(delivery)
+            return refused(LanTransferRefusal.INVALID_STATE)
+        }
+        afterRuntime(delivery, result)
+        return LanTransferCommandResult.Done
+    }
+
+    private fun executePause(transferId: TransferId): LanTransferCommandResult {
+        val delivery = activeDelivery(transferId) ?: return refused(LanTransferRefusal.UNKNOWN_TRANSFER)
+        val result = delivery.runtime?.pause() ?: return refused(LanTransferRefusal.INVALID_STATE)
+        afterRuntime(delivery, result)
+        return if (result is SingleFileResult.Refused) refused(LanTransferRefusal.INVALID_STATE) else LanTransferCommandResult.Done
+    }
+
+    private fun executeResume(transferId: TransferId): LanTransferCommandResult {
+        val delivery = activeDelivery(transferId) ?: return refused(LanTransferRefusal.UNKNOWN_TRANSFER)
+        if (delivery.direction == SessionDirection.INBOUND && inboundSlotBusyByOther(transferId)) {
+            pendingResumeIds += transferId
+            return LanTransferCommandResult.Done
+        }
+        performResume(delivery)
+        return LanTransferCommandResult.Done
+    }
+
+    private fun performResume(delivery: Delivery) {
+        val runtime = delivery.runtime ?: return
+        val result = runtime.resume()
+        if (result is SingleFileResult.Advanced) {
+            // A handshake buffered while this delivery was paused is stale:
+            // the resume re-agrees the offset without one.
+            pendingHandshakes.remove(delivery.transferId)
+            val metadata = pendingMetadata.remove(delivery.transferId)
+            if (metadata != null && runtime.snapshot()?.state == TransferState.RECEIVING) {
+                afterRuntime(delivery, runtime.receive(metadata), stopOnRefused = true)
+            }
+        }
+        afterRuntime(delivery, result)
+    }
+
+    private fun executeCancel(transferId: TransferId, reason: String): LanTransferCommandResult {
+        val delivery = activeDelivery(transferId) ?: return refused(LanTransferRefusal.UNKNOWN_TRANSFER)
+        val runtime = delivery.runtime ?: return refused(LanTransferRefusal.INVALID_STATE)
+        val result = runtime.cancelTransfer(reason)
+        afterRuntime(delivery, result)
+        return if (result is SingleFileResult.Refused) refused(LanTransferRefusal.INVALID_STATE) else LanTransferCommandResult.Done
+    }
+
+    private fun executeRetry(transferId: TransferId): LanTransferCommandResult {
+        val delivery = activeDelivery(transferId) ?: return refused(LanTransferRefusal.UNKNOWN_TRANSFER)
+        val result = delivery.runtime?.retryTransfer() ?: return refused(LanTransferRefusal.INVALID_STATE)
+        afterRuntime(delivery, result)
+        return if (result is SingleFileResult.Refused) refused(LanTransferRefusal.INVALID_STATE) else LanTransferCommandResult.Done
+    }
+
+    private fun activeDelivery(transferId: TransferId): Delivery? =
+        deliveries[transferId]?.takeIf { !it.cleaned.get() && it.runtime != null }
+
+    // --- driving -----------------------------------------------------------
+
+    private fun processPendingResumes() {
+        if (pendingResumeIds.isEmpty()) return
+        val iterator = pendingResumeIds.iterator()
+        while (iterator.hasNext()) {
+            val transferId = iterator.next()
+            val delivery = activeDelivery(transferId)
+            if (delivery == null) {
+                iterator.remove()
+                continue
+            }
+            if (delivery.direction == SessionDirection.INBOUND && inboundSlotBusyByOther(transferId)) continue
+            iterator.remove()
+            performResume(delivery)
+        }
+    }
+
+    private fun driveOutbound() {
+        var guard = 0
+        while (!stopping.get() && guard++ < MAX_DRIVE_PASSES) {
+            val active = deliveries.values
+                .filter { it.direction == SessionDirection.OUTBOUND && it.isActive() }
+                .minByOrNull { it.sequence }
+            if (active == null) {
+                val next = deliveries.values
+                    .filter { it.direction == SessionDirection.OUTBOUND && !it.cleaned.get() && it.state() == TransferState.QUEUED }
+                    .minByOrNull { it.sequence }
+                if (next == null) return
+                val runtime = next.runtime ?: return
+                afterRuntime(next, runtime.beginNegotiationNow())
+                continue
+            }
+            val runtime = active.runtime ?: return
+            val snapshot = runtime.snapshot() ?: return
+            if (snapshot.state != TransferState.SENDING) return
+            if (snapshot.optimisticBytes != snapshot.confirmedBytes) return
+            afterRuntime(active, runtime.sendNextChunk())
+        }
+    }
+
+    private fun cleanupTerminals() {
+        for (delivery in deliveries.values) {
+            val snapshot = delivery.runtime?.snapshot() ?: delivery.lastSnapshot
+            if (snapshot?.isTerminal == true && !delivery.cleaned.get()) {
+                cleanupDelivery(delivery)
+            }
+        }
+    }
+
+    private fun tryStartPendingInbound() {
+        if (inboundSlotBusy()) return
+        val candidate = deliveries.values
+            .filter {
+                it.direction == SessionDirection.INBOUND && !it.cleaned.get() &&
+                    it.state() == TransferState.QUEUED &&
+                    pendingHandshakes.containsKey(it.transferId) &&
+                    pendingMetadata.containsKey(it.transferId)
+            }
+            .minByOrNull { it.sequence }
+            ?: return
+        val runtime = candidate.runtime ?: return
+        candidate.awaitingHandshake = true
+        val began = runtime.beginNegotiationNow()
+        afterRuntime(candidate, began)
+        if (began !is SingleFileResult.Advanced) {
+            pendingHandshakes.remove(candidate.transferId)
+            return
+        }
+        val handshake = pendingHandshakes.remove(candidate.transferId) ?: return
+        val handshakeResult = runtime.receive(handshake)
+        afterRuntime(candidate, handshakeResult, stopOnRefused = true)
+        if (handshakeResult is SingleFileResult.Halted || handshakeResult is SingleFileResult.Refused) {
+            pendingMetadata.remove(candidate.transferId)
+            if (handshakeResult is SingleFileResult.Refused) requestStop()
+            return
+        }
+        val metadata = pendingMetadata.remove(candidate.transferId) ?: return
+        afterRuntime(candidate, runtime.receive(metadata), stopOnRefused = true)
+    }
+
+    private fun inboundSlotBusy(): Boolean = deliveries.values.any {
+        it.direction == SessionDirection.INBOUND && it.isActive()
+    }
+
+    private fun inboundSlotBusyByOther(transferId: TransferId): Boolean = deliveries.values.any {
+        it.direction == SessionDirection.INBOUND && it.transferId != transferId && it.isActive()
+    }
+
+    // --- frame dispatch ------------------------------------------------------
+
+    private fun dispatchPayload(frame: TransferFrame) {
+        val parsed = FramePayloads.parse(frame)
+        val payload = (parsed as? PayloadResult.Success)?.payload
+        if (payload == null) {
+            requestStop()
+            return
+        }
+        if (payload is FramePayload.SessionComplete) {
+            peerDone = true
+            return
+        }
+        val transferId = frame.transferId
+        when (payload) {
+            is FramePayload.Handshake -> {
+                val delivery = deliveries[transferId]?.takeIf { !it.cleaned.get() }
+                if (delivery != null && delivery.state() == TransferState.NEGOTIATING) {
+                    delivery.awaitingHandshake = false
+                    feed(delivery, frame)
+                } else if (deliveries.containsKey(transferId) && delivery == null) {
+                    return // already terminal here
+                } else {
+                    if (!pendingHandshakes.containsKey(transferId) &&
+                        pendingHandshakes.size >= MAX_PENDING_INBOUND
+                    ) {
+                        requestStop()
+                        return
+                    }
+                    // The sender emits metadata right behind its handshake.
+                    // Hold the handshake until the delivery exists, is
+                    // negotiating, and the inbound slot is free to start it.
+                    pendingHandshakes[transferId] = frame.copy(payload = frame.payload.copyOf())
+                }
+            }
+            is FramePayload.FileMetadata -> {
+                val delivery = deliveries[transferId]?.takeIf { !it.cleaned.get() }
+                if (delivery != null && delivery.state() == TransferState.RECEIVING) {
+                    feed(delivery, frame)
+                } else if (deliveries.containsKey(transferId) && delivery == null) {
+                    return
+                } else if (delivery != null) {
+                    // Not yet receiving (queued behind the inbound slot, or
+                    // paused for adoption): keep the first copy for the start
+                    // sequence or the resume path to feed.
+                    if (!pendingMetadata.containsKey(transferId)) {
+                        pendingMetadata[transferId] = frame.copy(payload = frame.payload.copyOf())
+                    }
+                } else {
+                    val descriptor = payload.descriptor
+                    if (descriptor.expectedSha256 == null || descriptor.isFolderArchive ||
+                        descriptor.protocolVersion != ProtocolVersion.CURRENT
+                    ) {
+                        requestStop()
+                        return
+                    }
+                    if (!createInboundDelivery(transferId, descriptor)) {
+                        requestStop()
+                        return
+                    }
+                    pendingMetadata[transferId] = frame.copy(payload = frame.payload.copyOf())
+                    tryStartPendingInbound()
+                }
+            }
+            else -> {
+                val delivery = deliveries[transferId]?.takeIf { !it.cleaned.get() }
+                if (delivery == null) {
+                    if (deliveries.containsKey(transferId)) return
+                    requestStop()
+                    return
+                }
+                feed(delivery, frame)
+            }
+        }
+    }
+
+    private fun createInboundDelivery(transferId: TransferId, descriptor: TransferFileDescriptor): Boolean {
+        val loaded = try { store.loadTransfer(transferId) } catch (_: Exception) { return false }
+        val persisted = (loaded as? StoreReadResult.Found)?.value
+        if (persisted != null && persisted.descriptor != descriptor) return false
+        val digest = descriptor.expectedSha256 ?: return false
+        val identity = PartialIdentity.of(transferId, DestinationStrategy.APP_PRIVATE)
+        val delivery = Delivery(transferId, SessionDirection.INBOUND, sequence.getAndIncrement())
+        val factory = LanTransferDestinationFactory { confirmed ->
+            openLanTransferDestination(
+                transferId = transferId, identity = identity,
+                totalBytes = descriptor.totalBytes, expectedSha256 = digest,
+                confirmedBytes = confirmed, partialStore = partialStore,
+                publisher = receivedPublisher(identity, descriptor.displayName, descriptor.totalBytes),
+            )
+        }
+        val destinationPort = LanTransferDestinationPort(
+            transferId = transferId, totalBytes = descriptor.totalBytes, expected = digest,
+            factory = factory,
+            deleteStrayPartial = { runCatching { partialStore.delete(identity) }.getOrDefault(false) },
+            lease = lease,
+        )
+        val runtime = buildRuntime(
+            delivery = delivery,
+            command = if (persisted != null) {
+                TransferCommand.Enqueue(
+                    persisted.sessionId, transferId, persisted.recipientId,
+                    persisted.batchId, SessionDirection.INBOUND, persisted.descriptor,
+                )
+            } else {
+                TransferCommand.Enqueue(
+                    logicalSessionId, transferId, null,
+                    BatchId("inbound-${delivery.sequence}"), SessionDirection.INBOUND, descriptor,
+                )
+            },
+            role = SingleFileRole.Receiver(destinationPort),
+            metadataWithHandshake = true,
+            destinationPort = destinationPort,
+        )
+        delivery.runtime = runtime
+        delivery.destinationPort = destinationPort
+        deliveries[transferId] = delivery
+        val result = if (persisted != null) runtime.adopt(persisted) else runtime.prepare()
+        afterRuntime(delivery, result)
+        return result is SingleFileResult.Advanced || result is SingleFileResult.WaitingForMetadata
+    }
+
+    private fun receivedPublisher(
+        identity: PartialIdentity,
+        displayName: String,
+        totalBytes: Long,
+    ): DestinationPublisher = DestinationPublisher {
+        publishReceived(identity, displayName, totalBytes)
+    }
+
+    private fun publishReceived(identity: PartialIdentity, displayName: String, totalBytes: Long): PublicationOutcome {
+        val partial = partialStore.fileFor(identity)
+        if (!receivedDir.isDirectory && !receivedDir.mkdirs()) {
+            return PublicationOutcome.Failed(TransferStorageError.Io("publish"))
+        }
+        val target = lanCollisionFreeReceivedFile(receivedDir, displayName)
+        try {
+            if (partial.renameTo(target)) {
+                if (target.length() == totalBytes) return PublicationOutcome.Published
+                target.delete()
+                return PublicationOutcome.Failed(TransferStorageError.Io("publish"))
+            }
+            FileInputStream(partial).use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                    output.fd.sync()
+                }
+            }
+            if (target.length() == totalBytes && partial.delete()) {
+                PublicationOutcome.Published
+            } else {
+                target.delete()
+                PublicationOutcome.Failed(TransferStorageError.Io("publish"))
+            }
+        } catch (_: Exception) {
+            runCatching { target.delete() }
+            PublicationOutcome.Failed(TransferStorageError.Io("publish"))
+        }
+    }
+
+    private fun feed(delivery: Delivery, frame: TransferFrame) {
+        val runtime = delivery.runtime ?: return
+        afterRuntime(delivery, runtime.receive(frame), stopOnRefused = true)
+    }
+
+    private fun afterRuntime(delivery: Delivery, result: SingleFileResult, stopOnRefused: Boolean = false) {
+        val runtime = delivery.runtime
+        delivery.lastSnapshot = runtime?.snapshot() ?: delivery.lastSnapshot
+        when (result) {
+            is SingleFileResult.Halted -> cleanupDelivery(delivery)
+            is SingleFileResult.Refused -> if (stopOnRefused) {
+                // A frame the runtime refuses was already consumed from the
+                // shared stream; the session cannot resynchronise, so it ends.
+                // Local command refusals are reported to their caller instead.
+                cleanupDelivery(delivery)
+                requestStop()
+            }
+            else -> if (delivery.lastSnapshot?.isTerminal == true) {
+                cleanupDelivery(delivery)
+            } else if (delivery.direction == SessionDirection.INBOUND &&
+                delivery.lastSnapshot?.state == TransferState.NEGOTIATING && !delivery.awaitingHandshake
+            ) {
+                // The peer's RESUME brought this receiver back to NEGOTIATING:
+                // re-agree the confirmed offset by driving the local accept.
+                val runtime = delivery.runtime
+                if (runtime != null) {
+                    val accepted = runtime.acceptNegotiation()
+                    delivery.lastSnapshot = runtime.snapshot() ?: delivery.lastSnapshot
+                    if (accepted is SingleFileResult.Halted) cleanupDelivery(delivery)
+                }
+            }
+        }
+    }
+
+    private fun cleanupDelivery(delivery: Delivery) {
+        if (!delivery.cleaned.compareAndSet(false, true)) return
+        pendingHandshakes.remove(delivery.transferId)
+        pendingMetadata.remove(delivery.transferId)
+        pendingResumeIds.remove(delivery.transferId)
+        val runtime = delivery.runtime
+        if (runtime != null) {
+            runCatching { runtime.cancel() }
+            delivery.lastSnapshot = runtime.snapshot() ?: delivery.lastSnapshot
+        }
+        runCatching { delivery.destinationPort?.close() }
+        runCatching { delivery.sourcePort?.close() }
+    }
+
+    // --- runtime construction ------------------------------------------------
+
+    private fun buildRuntime(
+        delivery: Delivery,
+        command: TransferCommand.Enqueue,
+        role: SingleFileRole,
+        metadataWithHandshake: Boolean,
+        destinationPort: LanTransferDestinationPort?,
+    ): SingleFileRuntime {
+        val destination = destinationPort
+        val storePort = LanTransferSnapshotPort(store, destination, lease)
+        val transport = object : SingleFileTransport {
+            override fun send(frame: TransferFrame): PortResult<Unit> {
+                if (stopping.get() || !lease.live()) return PortResult.Cancelled
+                val result = mux.sendPayloadFrame(frame)
+                if (!lease.live()) return PortResult.Indeterminate
+                // A refused write may have sent part or all of the record.
+                return if (result is LanMultiplexedSend.Sent) PortResult.Success(Unit) else PortResult.Indeterminate
+            }
+        }
+        val observer = object : SingleFileObserver {
+            override fun notify(state: TransferState, snapshotVersion: Long): PortResult<Unit> {
+                if (stopping.get() || !lease.live()) return PortResult.Cancelled
+                val snapshot = delivery.runtime?.snapshot() ?: delivery.lastSnapshot
+                if (snapshot != null) {
+                    delivery.lastSnapshot = snapshot
+                    try { listener(snapshot) } catch (_: Exception) { /* listener faults never fail a delivery */ }
+                }
+                return PortResult.Success(Unit)
+            }
+            override fun schedule(): PortResult<Unit> = PortResult.Success(Unit)
+        }
+        return SingleFileRuntime(
+            command, role, storePort, transport, observer,
+            metadataWithHandshake = metadataWithHandshake,
+        )
+    }
+
+    override fun toString(): String =
+        "LanTransferSession(session=[redacted], open=${!stopping.get()}, deliveries=${deliveries.size})"
+
+    private companion object {
+        const val POLL_MILLIS: Long = 50L
+        const val COMMAND_QUEUE_CAPACITY: Int = 128
+        const val MAX_PENDING_INBOUND: Int = 4
+        const val MAX_DRIVE_PASSES: Int = 65
+    }
+}

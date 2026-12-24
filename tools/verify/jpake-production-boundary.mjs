@@ -112,14 +112,18 @@ const PAYLOAD_CODEC_PATH = `${PAYLOAD_PACKAGE}LanPayloadRecordCodec.kt`;
 const PAYLOAD_LABELS_PATH = `${PAYLOAD_PACKAGE}LanPayloadExporterLabels.kt`;
 const PAYLOAD_SCHEDULE_PATH = `${PAYLOAD_PACKAGE}LanPayloadKeySchedule.kt`;
 const PAYLOAD_LAYER_PATH = `${PAYLOAD_PACKAGE}LanPayloadRecordLayer.kt`;
+const PAYLOAD_ENGINE_PATH = `${PAYLOAD_PACKAGE}LanTransferEngine.kt`;
+const PAYLOAD_PORTS_PATH = `${PAYLOAD_PACKAGE}LanTransferPorts.kt`;
 
-/** Every file the payload package may contain. A sixth is a review, not a refactor. */
+/** Every file the payload package may contain. An eighth is a review, not a refactor. */
 const PAYLOAD_PACKAGE_FILES = new Set([
   PAYLOAD_FORMAT_PATH,
   PAYLOAD_CODEC_PATH,
   PAYLOAD_LABELS_PATH,
   PAYLOAD_SCHEDULE_PATH,
   PAYLOAD_LAYER_PATH,
+  PAYLOAD_ENGINE_PATH,
+  PAYLOAD_PORTS_PATH,
 ]);
 
 /**
@@ -1034,11 +1038,18 @@ function coreTransferUsesAndroidStorage(text) {
   return /android[.]net[.]Uri|android[.]content[.]ContentResolver|android[.]os[.]ParcelFileDescriptor|java[.]io[.]File|androidx[.]room/.test(text);
 }
 
-/** Only the exact test configurations may depend on storage for inert 4B composition. */
-function transportBuildDependsOnStorage(text) {
-  const approvedTestLines = /^\s*(?:testImplementation|androidTestImplementation)\(project\(["']:core-storage["']\)\)\s*$/gm;
-  const withoutTests = text.replace(approvedTestLines, '');
-  return /project\(\s*["']:core-storage["']\s*\)/.test(withoutTests);
+/**
+ * The one approved storage-dependency shape for transport-lan: exactly one
+ * production `implementation`, plus the two test configurations kept for the
+ * 4B composition suite. Any other configuration, or a second production line,
+ * is a different dependency graph and must be reviewed as such.
+ */
+function transportBuildStorageShape(text) {
+  const count = (configuration) =>
+    (text.match(new RegExp(`^\\s*${configuration}\\(project\\(["']:core-storage["']\\)\\)`, 'gm')) ?? []).length;
+  const total = (text.match(/project\(\s*["']:core-storage["']\s*\)/g) ?? []).length;
+  return count('implementation') === 1 && count('testImplementation') === 1 &&
+    count('androidTestImplementation') === 1 && total === 3;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1380,15 +1391,17 @@ function selfTest() {
   check('self-test: a platform-free core-transfer file passes', !coreTransferUsesAndroidStorage('class Frame\n'));
   check('self-test: a Uri in core-transfer is caught', coreTransferUsesAndroidStorage('import android.net.Uri\n'));
 
-  check('self-test: a transport build without storage passes', !transportBuildDependsOnStorage('api(project(":core-transfer"))\n'));
-  check('self-test: a transport build depending on storage is caught',
-    transportBuildDependsOnStorage('api(project(":core-storage"))\n'));
-  check('self-test: only the two test storage configurations are permitted',
-    !transportBuildDependsOnStorage('testImplementation(project(":core-storage"))\nandroidTestImplementation(project(":core-storage"))\n'));
-  check('self-test: production storage cannot hide beside an approved test dependency',
-    transportBuildDependsOnStorage('testImplementation(project(":core-storage"))\nimplementation(project(":core-storage"))\n'));
+  check('self-test: a transport build without storage is caught', !transportBuildStorageShape('api(project(":core-transfer"))\n'));
+  check('self-test: an api storage dependency is caught',
+    !transportBuildStorageShape('api(project(":core-storage"))\n'));
+  check('self-test: test-only storage without the production line is caught',
+    !transportBuildStorageShape('testImplementation(project(":core-storage"))\nandroidTestImplementation(project(":core-storage"))\n'));
+  check('self-test: the approved one-production-plus-two-test shape passes',
+    transportBuildStorageShape('implementation(project(":core-storage"))\ntestImplementation(project(":core-storage"))\nandroidTestImplementation(project(":core-storage"))\n'));
+  check('self-test: a second production storage line is caught',
+    !transportBuildStorageShape('implementation(project(":core-storage"))\nimplementation(project(":core-storage"))\ntestImplementation(project(":core-storage"))\nandroidTestImplementation(project(":core-storage"))\n'));
   check('self-test: debug or custom storage configurations remain forbidden',
-    transportBuildDependsOnStorage('debugImplementation(project(":core-storage"))\n'));
+    !transportBuildStorageShape('implementation(project(":core-storage"))\ntestImplementation(project(":core-storage"))\nandroidTestImplementation(project(":core-storage"))\ndebugImplementation(project(":core-storage"))\n'));
 
   // Slice 3 hardening: mutate the actual guarded files in memory, not just toy snippets.
   const fingerprintSource = readFileSync(join(ROOT, STORAGE_FINGERPRINT_PATH), 'utf8');
@@ -1785,7 +1798,7 @@ function verify() {
   const unexpectedPackageFiles = payloadPaths.filter((path) => !PAYLOAD_PACKAGE_FILES.has(path));
   const missingPackageFiles = [...PAYLOAD_PACKAGE_FILES].filter((path) => !payloadPaths.includes(path));
   check(
-    'the payload package holds exactly the five approved files',
+    'the payload package holds exactly the seven approved files',
     unexpectedPackageFiles.length === 0 && missingPackageFiles.length === 0,
     [...unexpectedPackageFiles, ...missingPackageFiles.map((path) => `${path} (missing)`)].join(', '),
   );
@@ -1906,7 +1919,8 @@ function verify() {
     constructions.join(', ') || 'no construction found',
   );
 
-  // Claims: the seam exists, and no production file uses it.
+  // Claims: the seam exists, and exactly one production file uses it — the transfer engine,
+  // which claims the capability once per attached session and nowhere else.
   // The channel's own seam is the one place allowed to forward a claim, and it must stay a single
   // forwarding call: a second site would mean a second path to the same capability.
   const controlChannelSource = readFileSync(join(ROOT, PAYLOAD_CONTROL_CHANNEL_PATH), 'utf8');
@@ -1919,11 +1933,15 @@ function verify() {
     .filter((f) => /\.claimPayloadLayer\(/.test(f.text))
     .map((f) => f.path);
   const seamForwards = (controlChannelSource.match(/\.claimRecordLayer\(\)/g) ?? []).length;
+  const claimOccurrences = production
+    .filter((f) => f.path !== PAYLOAD_SCHEDULE_PATH && f.path !== PAYLOAD_CONTROL_CHANNEL_PATH)
+    .reduce((total, f) => total + ((f.text.match(/\.claimRecordLayer\(/g) ?? []).length), 0);
   check(
-    'no production caller claims the payload capability',
-    claimSites.length === 0 && dispatchSites.length === 0 && seamForwards === 1 &&
+    'only the transfer engine claims the payload capability, exactly once',
+    claimSites.length === 1 && claimSites[0] === PAYLOAD_ENGINE_PATH && claimOccurrences === 1 &&
+      dispatchSites.length === 0 && seamForwards === 1 &&
       /internal fun claimPayloadLayer\(\): LanPayloadRecordLayer\?/.test(controlChannelSource),
-    [...claimSites, ...dispatchSites].join(', ') || `seam forwards: ${seamForwards}`,
+    [...claimSites, ...dispatchSites].join(', ') || `seam forwards: ${seamForwards}, claims: ${claimOccurrences}`,
   );
 
   // The capability cannot leave the module, and cannot be serialized or compared by value.
@@ -1993,7 +2011,7 @@ function verify() {
   check('the milestone and the transfer-engine gate are unmoved', milestonePinsHold(readiness));
 
   // 6d. The multiplexer is one inert file: the only dispatcher of both magics, the only owner of
-  //     the shared stream, and reachable from no production caller at all.
+  //     the shared stream, and constructed only by the transfer engine.
   const muxSource = readFileSync(join(ROOT, MULTIPLEXER_PATH), 'utf8');
   const dispatchers = production
     .filter((f) => multiplexerDispatchesOnBothMagics(f.text))
@@ -2031,8 +2049,8 @@ function verify() {
     .filter((f) => constructsMultiplexer(f.path, f.text))
     .map((f) => f.path);
   check(
-    'no production file constructs the multiplexer',
-    multiplexerConstructions.length === 0,
+    'only the transfer engine constructs the multiplexer',
+    multiplexerConstructions.length === 1 && multiplexerConstructions[0] === PAYLOAD_ENGINE_PATH,
     multiplexerConstructions.join(', ') || 'no construction site',
   );
   const outsideTransport = production
@@ -2201,15 +2219,17 @@ function verify() {
     .filter((f) => composesStorageWithTransport(f.text))
     .map((f) => f.path);
   check(
-    'no production file composes the storage module with the transport module',
-    compositions.length === 0,
+    'only the transfer engine files compose the storage module with the transport module',
+    compositions.length === 2 &&
+      compositions.includes(PAYLOAD_ENGINE_PATH) && compositions.includes(PAYLOAD_PORTS_PATH),
     compositions.join(', ') || 'no composition site',
   );
 
   const transportBuild = readFileSync(join(ROOT, 'transport-lan', 'build.gradle.kts'), 'utf8');
+  const storageBuild = readFileSync(join(ROOT, 'core-storage', 'build.gradle.kts'), 'utf8');
   check(
-    'the transport module has no production dependency on storage',
-    !transportBuildDependsOnStorage(transportBuild),
+    'the transport module depends on storage exactly once in production, one-way',
+    transportBuildStorageShape(transportBuild) && !/project\\(\\s*["']:transport-lan["']\\s*\\)/.test(storageBuild),
   );
 
   const storageDocExists = existsSync(join(ROOT, STORAGE_BRIDGE_DOC_PATH));

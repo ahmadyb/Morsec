@@ -19,6 +19,8 @@ const P = {
   room: 'core-data/src/androidTest/kotlin/app/morsecode/core/data/db/RoomStorageApi23Test.kt',
   runtime: 'core-transfer/src/main/kotlin/app/morsecode/core/transfer/runtime/SingleFileRuntime.kt',
   ports: 'core-transfer/src/main/kotlin/app/morsecode/core/transfer/runtime/SingleFilePorts.kt',
+  engine: 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/payload/LanTransferEngine.kt',
+  enginePorts: 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/payload/LanTransferPorts.kt',
   gate: 'core-transfer/src/main/kotlin/app/morsecode/core/transfer/session/SessionContracts.kt',
   readiness: 'core-model/src/main/kotlin/app/morsecode/core/model/FeatureReadiness.kt',
   schema1: 'core-data/schemas/app.morsecode.core.data.db.MorseDatabase/1.json',
@@ -31,11 +33,11 @@ const P = {
   apkFixtures: 'tools/ci/test_storage_apk_boundary.py',
 };
 const PIN = {
-  // Includes the 4B inert-runtime changes, the FrameCodec KDoc correction and
-  // the Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) for
-  // the gated LAN MVP fast-track. All production source/build files remain
-  // fingerprinted; the pin is reviewed again at each activation checkpoint.
-  production: 'b429f58cfb43687a9c9a55661fb67bc9e5de4d5a9cef9d1d5126449037edb5d7',
+  // Includes the 4B inert-runtime changes, the FrameCodec KDoc correction, the
+  // Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) and the
+  // production transfer engine that now calls it. All production source/build
+  // files remain fingerprinted; the pin is reviewed at each checkpoint.
+  production: '0f9e6c92cd0c046d9a1f59d67c8db48f39f589173559090177919cc5faca939b',
   gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
   readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
@@ -99,7 +101,9 @@ function providerAndFaultIsolation(files) {
 }
 function unchangedAndInert(files) {
   const runtime = text(files, P.runtime) + '\n' + text(files, P.ports);
-  const outsideRuntime = [...files].filter(([path]) => productionPath(path) && path !== P.runtime && path !== P.ports)
+  // The runtime's only production callers are the two LAN transfer engine files.
+  const outsideRuntime = [...files].filter(([path]) => productionPath(path) && path !== P.runtime && path !== P.ports &&
+    path !== P.engine && path !== P.enginePorts)
     .map(([, data]) => data.toString('utf8')).join('\n');
   return productionFingerprint(files) === PIN.production &&
     !/\b(?:LanMultiplexedRecordChannel|LanMultiplexedReceive|LanMultiplexedSend)\b|app\.morsecode\.transport\.|\bimport\s+java\.net\./.test(runtime) &&
@@ -155,7 +159,7 @@ function deviceCi(files) {
 const rules = [
   ['one private, non-granting test provider with a unique authority', privateTestManifest],
   ['provider, controls, test reader and approval fixtures are isolated from production', providerAndFaultIsolation],
-  ['reviewed production fingerprint holds; runtime has no production multiplexer or callers', unchangedAndInert],
+  ['reviewed production fingerprint holds; runtime has no multiplexer and only engine callers', unchangedAndInert],
   ['payload gate/readiness and exactly Room v1/v2 remain unchanged', closedGateAndSchemas],
   ['real API-23 framework, descriptor, Room and reopened-file tests are present', frameworkEvidenceSources],
   ['CI runs APK boundary fixtures, all three device tasks and per-method evidence', deviceCi],
