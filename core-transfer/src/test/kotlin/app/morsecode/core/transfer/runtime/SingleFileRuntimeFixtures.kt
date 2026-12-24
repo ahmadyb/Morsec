@@ -119,6 +119,22 @@ internal class MemorySource(
             null -> PortResult.Success(MemoryReader(bytes, "sender.source", trace, maxRead, overrideRead).also { reader = it })
         }
     }
+
+    override fun openReaderAt(offset: Long): PortResult<RuntimeTypedReader> {
+        trace += "sender.source.openAt.$offset"
+        return when (mode) {
+            FaultMode.FAIL -> PortResult.Failed(TransferError.SourceUnavailable("private source diagnostic"))
+            FaultMode.CANCEL -> PortResult.Cancelled
+            FaultMode.UNKNOWN_BEFORE, FaultMode.UNKNOWN_AFTER -> PortResult.Indeterminate
+            FaultMode.THROW -> throw IllegalStateException("private source exception")
+            null -> PortResult.Success(
+                MemoryReader(bytes, "sender.source", trace, maxRead, overrideRead).also {
+                    it.position = offset.toInt()
+                    reader = it
+                },
+            )
+        }
+    }
 }
 
 internal class MemoryDestination(private val trace: MutableList<String>) : SingleFileDestination {
@@ -143,6 +159,27 @@ internal class MemoryDestination(private val trace: MutableList<String>) : Singl
         if (openMode == FaultMode.UNKNOWN_BEFORE) return PortResult.Indeterminate
         opened = true
         return if (openMode == FaultMode.UNKNOWN_AFTER) PortResult.Indeterminate else PortResult.Success(Unit)
+    }
+
+    override fun openPartialAt(offset: Long): PortResult<Unit> {
+        trace += "receiver.destination.openAt.$offset"
+        if (openMode == FaultMode.THROW) throw IllegalStateException("private open exception")
+        if (openMode == FaultMode.FAIL) return PortResult.Failed(TransferError.DestinationUnavailable("private open"))
+        if (openMode == FaultMode.CANCEL) return PortResult.Cancelled
+        if (openMode == FaultMode.UNKNOWN_BEFORE) return PortResult.Indeterminate
+        // Reconcile: a longer physical partial is truncated back to the
+        // confirmed frontier the snapshot vouches for.
+        if (offset < bytes.size) bytes = bytes.copyOf(offset.toInt())
+        opened = true
+        return if (openMode == FaultMode.UNKNOWN_AFTER) PortResult.Indeterminate else PortResult.Success(Unit)
+    }
+
+    override fun deletePartial(): PortResult<Unit> {
+        trace += "receiver.destination.delete"
+        if (published) return PortResult.Failed(TransferError.DestinationUnavailable("published partial kept"))
+        bytes = ByteArray(0)
+        opened = false
+        return PortResult.Success(Unit)
     }
 
     override fun writeDurably(offset: Long, bytes: ByteArray): PortResult<Unit> {

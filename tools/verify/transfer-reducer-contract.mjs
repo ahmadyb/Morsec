@@ -416,7 +416,7 @@ function inertRuntimeProtocol(files) {
     completion.includes('snapshot.state != TransferState.COMPLETED') && completion.includes('FrameCodec.fileComplete(') &&
     verification.includes('!metadataReceived || !snapshot.allBytesConfirmed') &&
     verification.includes('destination.openVerification()') && verification.includes('readDestination(reader,') &&
-    code.includes('TransferEvent.FileCompleteReceived(') && code.includes('payload.resumeFromOffset != 0L') &&
+    code.includes('TransferEvent.FileCompleteReceived(') && code.includes('payload.resumeFromOffset < snapshot.confirmedBytes') &&
     code.includes('pendingEmptyEof = effect') && code.includes('snapshot.snapshotVersion != effect.snapshotVersion') &&
     kotlin(files, paths.runtimePorts).includes('public interface RuntimeTypedReader');
 }

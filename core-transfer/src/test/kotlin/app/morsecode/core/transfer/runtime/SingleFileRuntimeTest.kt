@@ -254,13 +254,13 @@ class SingleFileRuntimeTest {
     }
 
     @Test
-    fun advertisedHandshakeOptsOutOfResumeAndDoesNotClaimTheGenericResumeCapability() {
+    fun advertisedHandshakeAdvertisesResumeAndTheGenericResumeCapability() {
         val pair = RuntimePair(content(1))
         assertEquals(SingleFileResult.Advanced, pair.sender.start())
         val frame = pair.take(pair.senderTransport, FrameType.HANDSHAKE)
         val payload = (FramePayloads.parse(frame) as PayloadResult.Success).payload as FramePayload.Handshake
-        assertFalse(payload.resumeSupported)
-        assertFalse("resume" in payload.capabilities.split(';'))
+        assertTrue(payload.resumeSupported)
+        assertTrue("resume" in payload.capabilities.split(';'))
         assertTrue(payload.capabilities.split(';').containsAll(listOf("v1", "crc32", "sha256")))
     }
 
@@ -711,18 +711,27 @@ class SingleFileRuntimeTest {
     }
 
     @Test
-    fun wrongIdentityAndResumeFrameAreRejectedWithoutStorageOrCompletion() {
+    fun wrongIdentityAndMisalignedResumeAreRejectedWithoutStorageOrCompletion() {
         val pair = RuntimePair(content(12))
         pair.establish()
         val other = FrameCodec.dataChunk(SessionId("other"), pair.transfer, 0L, 0L, content(12), pair.recipient)
         assertTrue(halted(pair.receiver.receive(other)).reportedEvent is TransferEvent.ProtocolFailed)
         assertFalse(pair.trace.any { it.startsWith("receiver.destination.write.") })
 
+        // A resume naming the confirmed frontier (0 before any chunk) is a
+        // harmless re-affirmation while streaming; one naming any other
+        // offset disagrees with the frontier and is a protocol failure.
         val second = RuntimePair(content(12))
         second.establish()
-        val resume = FrameCodec.resume(second.session, second.transfer, 0L, recipientId = second.recipient)
-        assertTrue(halted(second.receiver.receive(resume)).reportedEvent is TransferEvent.ProtocolFailed)
+        val aligned = FrameCodec.resume(second.session, second.transfer, 0L, recipientId = second.recipient)
+        assertEquals(SingleFileResult.Advanced, second.receiver.receive(aligned))
         assertFalse(second.trace.any { it.startsWith("receiver.destination.write.") })
+
+        val third = RuntimePair(content(12))
+        third.establish()
+        val misaligned = FrameCodec.resume(third.session, third.transfer, 12L, recipientId = third.recipient)
+        assertTrue(halted(third.receiver.receive(misaligned)).reportedEvent is TransferEvent.ProtocolFailed)
+        assertFalse(third.trace.any { it.startsWith("receiver.destination.write.") })
     }
 
     @Test
@@ -804,5 +813,195 @@ class SingleFileRuntimeTest {
         assertTrue(pair.sender.sendNextChunk() is SingleFileResult.Refused)
         assertEquals(1, pair.senderTransport.frames.size)
         assertNotNull(pair.sender.snapshot())
+    }
+
+    /** Drives an established pair to completion, asserting every hop. */
+    private fun finish(pair: RuntimePair, sender: SingleFileRuntime = pair.sender) {
+        while (sender.snapshot()?.state == TransferState.SENDING) {
+            assertEquals(SingleFileResult.Advanced, sender.sendNextChunk())
+            assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.DATA_CHUNK))
+            assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.CHUNK_ACK)))
+        }
+        assertEquals(TransferState.COMPLETED, pair.receiver.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.VERIFICATION_RESULT)))
+        assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.FILE_COMPLETE)))
+        assertEquals(TransferState.COMPLETED, sender.snapshot()?.state)
+    }
+
+    @Test
+    fun localPauseAndResumeReagreeConfirmedOffsetAndComplete() {
+        val bytes = content(2_555)
+        val pair = RuntimePair(bytes)
+        pair.establish()
+        assertEquals(SingleFileResult.Advanced, sendOne(pair))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CHUNK_ACK))
+        assertEquals(1_024L, pair.sender.snapshot()?.confirmedBytes)
+
+        assertEquals(SingleFileResult.Advanced, pair.sender.pause())
+        assertEquals(TransferState.PAUSED_LOCAL, pair.sender.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.PAUSE))
+        assertEquals(TransferState.PAUSED_REMOTE, pair.receiver.snapshot()?.state)
+        assertTrue(pair.sender.sendNextChunk() is SingleFileResult.Refused)
+
+        assertEquals(SingleFileResult.Advanced, pair.sender.resume())
+        assertEquals(TransferState.NEGOTIATING, pair.sender.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.RESUME))
+        assertEquals(TransferState.NEGOTIATING, pair.receiver.snapshot()?.state)
+
+        assertEquals(SingleFileResult.Advanced, pair.receiver.acceptNegotiation())
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.HANDSHAKE_ACCEPT))
+        assertEquals(TransferState.SENDING, pair.sender.snapshot()?.state)
+        assertEquals(1_024L, pair.sender.snapshot()?.confirmedBytes)
+        // Re-acceptance re-sends the metadata; the receiver treats the
+        // identical duplicate as a no-op.
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.FILE_METADATA))
+
+        finish(pair)
+        assertArrayEquals(bytes, pair.destination.bytes)
+        assertTrue(pair.destination.published)
+    }
+
+    @Test
+    fun receiverPauseRoundTripResumesOnlyThroughRenegotiation() {
+        val bytes = content(2_555)
+        val pair = RuntimePair(bytes)
+        pair.establish()
+        assertEquals(SingleFileResult.Advanced, sendOne(pair))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CHUNK_ACK))
+
+        assertEquals(SingleFileResult.Advanced, pair.receiver.pause())
+        assertEquals(TransferState.PAUSED_LOCAL, pair.receiver.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.PAUSE))
+        assertEquals(TransferState.PAUSED_REMOTE, pair.sender.snapshot()?.state)
+        assertTrue(pair.sender.sendNextChunk() is SingleFileResult.Refused)
+
+        // Local resume on the receiver re-agrees its confirmed offset at once.
+        assertEquals(SingleFileResult.Advanced, pair.receiver.resume())
+        assertEquals(TransferState.RECEIVING, pair.receiver.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.RESUME))
+        assertEquals(TransferState.NEGOTIATING, pair.sender.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.HANDSHAKE_ACCEPT))
+        assertEquals(TransferState.SENDING, pair.sender.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.FILE_METADATA))
+
+        finish(pair)
+        assertArrayEquals(bytes, pair.destination.bytes)
+    }
+
+    @Test
+    fun localCancelDeletesInboundPartialAndCancelsPeerWithoutPublishing() {
+        val pair = RuntimePair(content(2_555))
+        pair.establish()
+        assertEquals(SingleFileResult.Advanced, sendOne(pair))
+        assertEquals(1_024, pair.destination.bytes.size)
+
+        assertEquals(SingleFileResult.Advanced, pair.receiver.cancelTransfer("user"))
+        assertEquals(TransferState.CANCELLED, pair.receiver.snapshot()?.state)
+        assertEquals(0, pair.destination.bytes.size)
+        assertTrue(pair.trace.contains("receiver.destination.delete"))
+        assertFalse(pair.destination.published)
+        assertEquals(0, pair.destination.commitCalls)
+
+        // The earlier ACK precedes the CANCEL on the same ordered transport.
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CHUNK_ACK))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CANCEL))
+        assertEquals(TransferState.CANCELLED, pair.sender.snapshot()?.state)
+    }
+
+    @Test
+    fun regressedRemoteResumeOffsetIsAProtocolFailure() {
+        val pair = RuntimePair(content(2_555))
+        pair.establish()
+        assertEquals(SingleFileResult.Advanced, sendOne(pair))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CHUNK_ACK))
+        assertEquals(SingleFileResult.Advanced, pair.sender.pause())
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.PAUSE))
+
+        val writes = pair.trace.count { it.startsWith("receiver.destination.write.") }
+        val resume = FrameCodec.resume(pair.session, pair.transfer, 0L, recipientId = pair.recipient)
+        val result = halted(pair.receiver.receive(resume))
+        assertTrue(result.reportedEvent is TransferEvent.ProtocolFailed)
+        assertEquals(writes, pair.trace.count { it.startsWith("receiver.destination.write.") })
+        assertFalse(pair.destination.published)
+    }
+
+    @Test
+    fun adoptedSenderAndReceiverResumeFromConfirmedBytesAfterTransportLoss() {
+        val bytes = content(2_555)
+        val pair = RuntimePair(bytes)
+        pair.establish()
+        assertEquals(SingleFileResult.Advanced, sendOne(pair))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.CHUNK_ACK))
+        assertEquals(1_024L, pair.senderStore.row?.confirmedBytes)
+
+        // Process death: a fresh sender runtime adopts the durable snapshot.
+        // Mid-stream adoption folds through disconnect + retry, so only the
+        // confirmed frontier is trusted.
+        val persisted = pair.senderStore.row!!
+        val sender = SingleFileRuntime(
+            pair.command(SessionDirection.OUTBOUND), SingleFileRole.Sender(pair.source),
+            pair.senderStore, pair.senderTransport, pair.senderObserver,
+        )
+        assertEquals(SingleFileResult.Advanced, sender.adopt(persisted))
+        assertEquals(TransferState.QUEUED, sender.snapshot()?.state)
+        assertEquals(1_024L, sender.snapshot()?.confirmedBytes)
+
+        assertEquals(SingleFileResult.Advanced, pair.receiver.transportLost())
+        assertEquals(TransferState.FAILED_RETRYABLE, pair.receiver.snapshot()?.state)
+        assertEquals(SingleFileResult.Advanced, pair.receiver.retryTransfer())
+        assertEquals(SingleFileResult.Advanced, pair.receiver.beginNegotiationNow())
+
+        assertEquals(SingleFileResult.Advanced, sender.beginNegotiationNow())
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.HANDSHAKE))
+        assertTrue(pair.trace.contains("receiver.destination.openAt.1024"))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.HANDSHAKE_ACCEPT))
+        assertTrue(pair.trace.contains("sender.source.openAt.1024"))
+        // Identical metadata re-sent after re-negotiation is a no-op.
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.FILE_METADATA))
+
+        finish(pair, sender)
+        assertArrayEquals(bytes, pair.destination.bytes)
+        assertTrue(pair.destination.published)
+    }
+
+    @Test
+    fun adoptRefusesASnapshotForADifferentDelivery() {
+        val pair = RuntimePair(content(2_555))
+        pair.establish()
+        val other = RuntimePair(content(12))
+        val result = other.sender.adopt(pair.senderStore.row!!)
+        assertTrue(result is SingleFileResult.Refused)
+        assertNull(other.sender.snapshot())
+    }
+
+    @Test
+    fun metadataWithHandshakeLetsAFreshReceiverCompleteAnEmptyFile() {
+        val pair = RuntimePair(ByteArray(0))
+        val sender = SingleFileRuntime(
+            pair.command(SessionDirection.OUTBOUND), SingleFileRole.Sender(pair.source),
+            pair.senderStore, pair.senderTransport, pair.senderObserver,
+            metadataWithHandshake = true,
+        )
+        assertEquals(SingleFileResult.Advanced, pair.receiver.start())
+        assertEquals(SingleFileResult.Advanced, sender.start())
+        // HANDSHAKE then FILE_METADATA leave together, before any acceptance.
+        assertEquals(FrameType.HANDSHAKE, pair.senderTransport.frames[0].type)
+        assertEquals(FrameType.FILE_METADATA, pair.senderTransport.frames[1].type)
+
+        // Acceptance of an empty delivery parks at the metadata barrier.
+        assertEquals(SingleFileResult.WaitingForMetadata, pair.deliverToReceiver(FrameType.HANDSHAKE))
+        assertEquals(TransferState.RECEIVING, pair.receiver.snapshot()?.state)
+        assertEquals(0, pair.destination.commitCalls)
+        assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.FILE_METADATA))
+        assertEquals(TransferState.COMPLETED, pair.receiver.snapshot()?.state)
+        assertEquals(1, pair.destination.commitCalls)
+
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.HANDSHAKE_ACCEPT))
+        // The reducer's own metadata effect is suppressed as an exact duplicate.
+        assertEquals(1, pair.trace.count { it == "sender.send.FILE_METADATA" })
+        assertTrue(pair.senderTransport.frames.isEmpty())
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.VERIFICATION_RESULT))
+        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.FILE_COMPLETE))
+        assertEquals(TransferState.COMPLETED, sender.snapshot()?.state)
     }
 }

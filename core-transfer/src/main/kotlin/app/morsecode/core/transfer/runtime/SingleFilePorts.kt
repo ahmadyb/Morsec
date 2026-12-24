@@ -8,7 +8,7 @@ import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.core.transfer.protocol.TransferFrame
 
 /**
- * The result of a synchronous operation owned by an inert runtime port.
+ * The result of a synchronous operation owned by a runtime port.
  *
  * [Failed] means the operation's success fact definitely did not occur: for a
  * checkpoint it did not persist, for a commit it did not publish, and for a
@@ -17,7 +17,7 @@ import app.morsecode.core.transfer.protocol.TransferFrame
  * occur. If cancellation may have raced an operation, return [Indeterminate].
  * [Indeterminate] means the success fact may have occurred; the runtime stops
  * without guessing. Unknown checkpoints or commits require reconciliation.
- * These ports have no production implementations in this slice.
+ * Production adapters live in `:transport-lan`; tests may use fakes.
  */
 public sealed interface PortResult<out T> {
     public data class Success<T>(public val value: T) : PortResult<T>
@@ -45,12 +45,22 @@ public interface RuntimeTypedReader {
 }
 
 /**
- * A new, zero-offset source; restart and resume are intentionally unsupported.
+ * A source that can be opened fresh or re-opened at a confirmed resume offset.
  * Success transfers one reader to the runtime. If opening fails or its outcome
  * is indeterminate, the port owns cleanup of any reader it did not return.
+ * The default [openReaderAt] refuses a nonzero offset, preserving the
+ * fresh-only behaviour of adapters that cannot resume.
  */
 public interface SingleFileSource {
     public fun openFreshReader(): PortResult<RuntimeTypedReader>
+
+    /** Opens a reader positioned at [offset]; the default only supports zero. */
+    public fun openReaderAt(offset: Long): PortResult<RuntimeTypedReader> =
+        if (offset == 0L) {
+            openFreshReader()
+        } else {
+            PortResult.Failed(TransferError.SourceUnavailable("source resume is unsupported"))
+        }
 }
 
 /**
@@ -61,6 +71,26 @@ public interface SingleFileSource {
  */
 public interface SingleFileDestination {
     public fun openFresh(): PortResult<Unit>
+
+    /**
+     * Opens the partial that already holds exactly [offset] confirmed bytes
+     * (reconciling a longer physical partial by truncation is the adapter's
+     * documented job). The default only supports the fresh zero offset.
+     */
+    public fun openPartialAt(offset: Long): PortResult<Unit> =
+        if (offset == 0L) {
+            openFresh()
+        } else {
+            PortResult.Failed(TransferError.DestinationUnavailable("destination resume is unsupported"))
+        }
+
+    /**
+     * Deletes the partial and closes any session over it. The default refuses:
+     * an adapter that cannot delete must not pretend the partial is gone.
+     */
+    public fun deletePartial(): PortResult<Unit> =
+        PortResult.Failed(TransferError.DestinationUnavailable("destination deletion is unsupported"))
+
     public fun writeDurably(offset: Long, bytes: ByteArray): PortResult<Unit>
     public fun openVerification(): PortResult<RuntimeTypedReader>
     public fun commitVerified(): PortResult<Unit>
