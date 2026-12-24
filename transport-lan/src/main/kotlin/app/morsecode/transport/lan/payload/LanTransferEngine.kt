@@ -820,6 +820,10 @@ public class LanTransferSession internal constructor(
         }
         val handshake = pendingHandshakes.remove(candidate.transferId) ?: return
         val handshakeResult = runtime.receive(handshake)
+        // The buffered handshake has been fed: this delivery is no longer
+        // waiting for one. Leaving the flag set would suppress the accept
+        // drive on every later resume negotiation.
+        candidate.awaitingHandshake = false
         afterRuntime(candidate, handshakeResult, stopOnRefused = true)
         if (handshakeResult is SingleFileResult.Halted || handshakeResult is SingleFileResult.Refused) {
             pendingMetadata.remove(candidate.transferId)

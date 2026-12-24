@@ -171,6 +171,8 @@ class LanTransferEngineTest {
 
         val sender: LanTransferSession
         val receiver: LanTransferSession
+        val senderHistory = mutableListOf<String>()
+        val receiverHistory = mutableListOf<String>()
 
         init {
             val listener = ServerSocket().apply { bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0)) }
@@ -192,8 +194,14 @@ class LanTransferEngineTest {
                 link.initiatorWith(leftChannel, link.initiatorInteraction()),
                 link.responderWith(rightChannel, link.responderInteraction()),
             )
-            val senderEngine = LanTransferEngine(senderStore, senderPartials, receivedDir, link.clock)
-            val receiverEngine = LanTransferEngine(receiverStore, receiverPartials, receivedDirBack, link.clock)
+            val senderEngine = LanTransferEngine(
+                senderStore, senderPartials, receivedDir, link.clock,
+                listener = { snapshot -> synchronized(senderHistory) { senderHistory += describe(snapshot) } },
+            )
+            val receiverEngine = LanTransferEngine(
+                receiverStore, receiverPartials, receivedDirBack, link.clock,
+                listener = { snapshot -> synchronized(receiverHistory) { receiverHistory += describe(snapshot) } },
+            )
             sender = requireNotNull(
                 senderEngine.attach(authenticated(outcomes.first).authority, left) { },
             ) { "sender attach refused" }
@@ -221,11 +229,25 @@ class LanTransferEngineTest {
             )
         }
 
+        fun diagnose(transferId: TransferId): String {
+            fun side(name: String, session: LanTransferSession, history: List<String>): String {
+                val snapshot = session.snapshot(transferId)
+                val tail = synchronized(history) { history.takeLast(6).joinToString(" -> ") }
+                return "$name[state=${snapshot?.state} confirmed=${snapshot?.confirmedBytes}/${snapshot?.totalBytes} " +
+                    "failure=${snapshot?.failure} open=${session.isOpen()} hist=$tail]"
+            }
+            return side("sender", sender, senderHistory) + " " + side("receiver", receiver, receiverHistory)
+        }
+
         override fun close() {
             runCatching { sender.close() }
             runCatching { receiver.close() }
         }
     }
+
+    private fun describe(snapshot: TransferSnapshot): String =
+        "${snapshot.state}@${snapshot.confirmedBytes}/${snapshot.optimisticBytes}" +
+            (snapshot.failure?.let { "/$it" } ?: "")
 
     private fun harness(): Harness = Harness().also { harnesses += it }
 
@@ -238,7 +260,11 @@ class LanTransferEngineTest {
         throw AssertionError("timed out waiting for $description")
     }
 
-    private fun awaitCompleted(session: LanTransferSession, transferId: TransferId) {
+    private fun awaitCompleted(
+        session: LanTransferSession,
+        transferId: TransferId,
+        diagnose: () -> String = { "" },
+    ) {
         try {
             awaitState("$transferId COMPLETED") {
                 session.snapshot(transferId)?.state == TransferState.COMPLETED
@@ -248,7 +274,7 @@ class LanTransferEngineTest {
             throw AssertionError(
                 "timed out waiting for $transferId COMPLETED; last snapshot: " +
                     "${snapshot?.state} confirmed=${snapshot?.confirmedBytes}/${snapshot?.totalBytes} " +
-                    "failure=${snapshot?.failure} open=${session.isOpen()}",
+                    "failure=${snapshot?.failure} open=${session.isOpen()}; ${diagnose()}",
                 failure,
             )
         }
@@ -262,8 +288,8 @@ class LanTransferEngineTest {
         val spec = h.spec("one-file", "source.bin", data)
         val result = runBlocking { h.sender.enqueueOutbound(spec) }
         assertEquals(LanTransferCommandResult.Done, result)
-        awaitCompleted(h.sender, spec.transferId)
-        awaitCompleted(h.receiver, spec.transferId)
+        awaitCompleted(h.sender, spec.transferId) { h.diagnose(spec.transferId) }
+        awaitCompleted(h.receiver, spec.transferId) { h.diagnose(spec.transferId) }
         assertArrayEquals(data, File(h.receivedDirBack, "source.bin").readBytes())
         assertEquals(data.size.toLong(), h.receiver.snapshot(spec.transferId)?.confirmedBytes)
         assertEquals(
@@ -279,14 +305,17 @@ class LanTransferEngineTest {
         val boundary = h.spec("boundary-file", "boundary.bin", bytes(65_537))
         val one = h.spec("one-byte-file", "one.bin", bytes(1))
         runBlocking {
-            assertEquals(LanTransferCommandResult.Done, h.sender.enqueueOutbound(empty))
-            assertEquals(LanTransferCommandResult.Done, h.sender.enqueueOutbound(boundary))
-            assertEquals(LanTransferCommandResult.Done, h.sender.enqueueOutbound(one))
+            for (spec in listOf(empty, boundary, one)) {
+                val result = h.sender.enqueueOutbound(spec)
+                if (result != LanTransferCommandResult.Done) {
+                    throw AssertionError("enqueue ${spec.transferId} refused: $result; ${h.diagnose(spec.transferId)}")
+                }
+            }
         }
-        awaitCompleted(h.receiver, empty.transferId)
-        awaitCompleted(h.receiver, boundary.transferId)
-        awaitCompleted(h.receiver, one.transferId)
-        awaitCompleted(h.sender, boundary.transferId)
+        awaitCompleted(h.receiver, empty.transferId) { h.diagnose(empty.transferId) }
+        awaitCompleted(h.receiver, boundary.transferId) { h.diagnose(boundary.transferId) }
+        awaitCompleted(h.receiver, one.transferId) { h.diagnose(one.transferId) }
+        awaitCompleted(h.sender, boundary.transferId) { h.diagnose(boundary.transferId) }
         assertEquals(0L, File(h.receivedDirBack, "empty.bin").length())
         assertArrayEquals(bytes(65_537), File(h.receivedDirBack, "boundary.bin").readBytes())
         assertArrayEquals(bytes(1), File(h.receivedDirBack, "one.bin").readBytes())
@@ -310,25 +339,22 @@ class LanTransferEngineTest {
         assertEquals(confirmedAtPause, h.receiver.snapshot(spec.transferId)?.confirmedBytes)
 
         runBlocking { assertEquals(LanTransferCommandResult.Done, h.sender.resume(spec.transferId)) }
-        awaitCompleted(h.sender, spec.transferId)
-        awaitCompleted(h.receiver, spec.transferId)
+        awaitCompleted(h.sender, spec.transferId) { h.diagnose(spec.transferId) }
+        awaitCompleted(h.receiver, spec.transferId) { h.diagnose(spec.transferId) }
         assertArrayEquals(data, File(h.receivedDirBack, "pause.bin").readBytes())
     }
 
     @Test
     fun cancelInboundDeletesPartialAndCancelsSenderWithoutPublishing() {
         val h = harness()
-        val data = bytes(600_000)
+        val data = bytes(3_000_000)
         val spec = h.spec("cancel-file", "cancel.bin", data)
         runBlocking { assertEquals(LanTransferCommandResult.Done, h.sender.enqueueOutbound(spec)) }
-        awaitState("receiver confirmed beyond first chunk") {
-            (h.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L) >= 65_536L
-        }
         val identity = PartialIdentity.of(spec.transferId, DestinationStrategy.APP_PRIVATE)
-        assertTrue(
-            "partial exists while receiving; confirmed=${h.receiver.snapshot(spec.transferId)?.confirmedBytes}",
-            h.receiverPartials.fileFor(identity).exists(),
-        )
+        awaitState("receiver confirmed beyond first chunk with partial present") {
+            (h.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L) >= 65_536L &&
+                h.receiverPartials.fileFor(identity).exists()
+        }
 
         runBlocking {
             assertEquals(
