@@ -954,7 +954,7 @@ class SingleFileRuntimeTest {
         assertEquals(SingleFileResult.Advanced, sender.beginNegotiationNow())
         assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.HANDSHAKE))
         assertTrue(pair.trace.contains("receiver.destination.openAt.1024"))
-        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.HANDSHAKE_ACCEPT))
+        assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.HANDSHAKE_ACCEPT)))
         assertTrue(pair.trace.contains("sender.source.openAt.1024"))
         // Identical metadata re-sent after re-negotiation is a no-op.
         assertEquals(SingleFileResult.Advanced, pair.deliverToReceiver(FrameType.FILE_METADATA))
@@ -996,12 +996,12 @@ class SingleFileRuntimeTest {
         assertEquals(TransferState.COMPLETED, pair.receiver.snapshot()?.state)
         assertEquals(1, pair.destination.commitCalls)
 
-        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.HANDSHAKE_ACCEPT))
+        assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.HANDSHAKE_ACCEPT)))
         // The reducer's own metadata effect is suppressed as an exact duplicate.
         assertEquals(1, pair.trace.count { it == "sender.send.FILE_METADATA" })
         assertTrue(pair.senderTransport.frames.isEmpty())
-        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.VERIFICATION_RESULT))
-        assertEquals(SingleFileResult.Advanced, pair.deliverToSender(FrameType.FILE_COMPLETE))
+        assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.VERIFICATION_RESULT)))
+        assertEquals(SingleFileResult.Advanced, sender.receive(pair.take(pair.receiverTransport, FrameType.FILE_COMPLETE)))
         assertEquals(TransferState.COMPLETED, sender.snapshot()?.state)
     }
 }

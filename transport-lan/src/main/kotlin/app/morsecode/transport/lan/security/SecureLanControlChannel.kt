@@ -50,11 +50,13 @@ internal class SecureLanControlChannel(
     private val clock: MonotonicClock,
     private val expiresAtElapsedMillis: Long,
     /**
-     * The dormant payload capability this channel owns.
+     * The dormant payload capability this channel owns until surrender.
      *
-     * Null in the control-only fixtures, which is every test and every path in this slice except an
-     * authenticated production pairing. Holding it enables nothing: the socket below has no payload
-     * read or write site, and [claimPayloadLayer] has no caller in production.
+     * Non-null only after an authenticated production pairing produced payload
+     * material. Holding it enables nothing by itself: the socket below has no
+     * payload read or write site, and the capability reaches the wire only when
+     * [surrenderForTransfer] hands it -- with the socket and both record
+     * layers -- to the transfer engine.
      */
     private val payloadKeys: LanPayloadKeySchedule?,
     private val onTerminal: () -> Unit,
@@ -265,11 +267,11 @@ internal class SecureLanControlChannel(
     }
 
     /**
-     * The one way a later slice may take the payload capability out of this channel.
+     * The one way the payload capability leaves this channel.
      *
-     * Package-internal, single-use, and deliberately uncalled in production: the payload
-     * dispatcher that will own it does not exist, and adding a caller is the reviewable edit that
-     * Slice 2B makes. Until then this method is the seam, not a path.
+     * Package-internal and single-use. The only production caller is
+     * [surrenderForTransfer], which is how an installed control-only channel
+     * becomes a transfer engine session; nothing else may claim from here.
      *
      * Returns null when the channel never carried payload material, is already closed, or the
      * capability has already been claimed -- including by a failed attempt, because the schedule
@@ -279,6 +281,49 @@ internal class SecureLanControlChannel(
         if (closed.get()) return null
         return payloadKeys?.claimRecordLayer()
     }
+
+    /**
+     * Hands this channel's socket, control record layer and claimed payload
+     * layer to the transfer engine, exactly once.
+     *
+     * This is the production activation seam: pairing installed this channel
+     * in control-only mode, and the engine can only take over a session whose
+     * payload capability has not been spent elsewhere. The transfer is
+     * atomic from the caller's point of view -- the payload layer is claimed
+     * through [claimPayloadLayer] first, and only then is the channel marked
+     * closed *without* closing anything, so a failed claim leaves the control
+     * channel fully live while a successful one moves ownership wholesale:
+     * afterwards [close] and the terminal paths are no-ops for the handed-over
+     * resources, and the engine's multiplexer is the only reader and writer.
+     *
+     * Returns null when the channel never carried payload material, is closed,
+     * or the capability was already claimed or surrendered.
+     */
+    internal fun surrenderForTransfer(): SurrenderedTransferInputs? {
+        val keys = payloadKeys ?: return null
+        val layer = claimPayloadLayer() ?: return null
+        if (!closed.compareAndSet(false, true)) {
+            // Lost a race with close()/terminate(): nothing may keep the layer.
+            runCatching { layer.close() }
+            return null
+        }
+        return SurrenderedTransferInputs(
+            socket = socket,
+            recordLayer = recordLayer,
+            payloadLayer = layer,
+            payloadKeys = keys,
+            expiresAtElapsedMillis = expiresAtElapsedMillis,
+        )
+    }
+
+    /** Everything the transfer engine needs to take over one authenticated session. */
+    internal class SurrenderedTransferInputs(
+        val socket: Socket,
+        val recordLayer: SecureRecordLayer,
+        val payloadLayer: LanPayloadRecordLayer,
+        val payloadKeys: LanPayloadKeySchedule,
+        val expiresAtElapsedMillis: Long,
+    )
 
     private fun releasePayloadKeys() {
         val keys = payloadKeys ?: return

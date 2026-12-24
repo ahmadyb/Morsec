@@ -3,6 +3,7 @@ package app.morsecode.transport.lan.di
 import android.content.Context
 import app.morsecode.core.transfer.session.PeerDiscoveryProvider
 import app.morsecode.transport.lan.LanPeerDiscoveryProvider
+import app.morsecode.transport.lan.security.pairing.LanPairingPrompter
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -18,5 +19,6 @@ public object LanTransportModule {
     @Singleton
     public fun provideLanPeerDiscoveryProvider(
         @ApplicationContext context: Context,
-    ): PeerDiscoveryProvider = LanPeerDiscoveryProvider(context)
+        pairingPrompter: LanPairingPrompter,
+    ): PeerDiscoveryProvider = LanPeerDiscoveryProvider(context = context, pairingPrompter = pairingPrompter)
 }

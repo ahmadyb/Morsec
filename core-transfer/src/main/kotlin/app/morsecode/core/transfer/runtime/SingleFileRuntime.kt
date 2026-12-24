@@ -750,6 +750,16 @@ public class SingleFileRuntime(
     private fun drive(result: TransitionResult): SingleFileResult {
         if (result !is TransitionResult.Accepted) return internalFailure("reducer_rejected")
         current = result.current
+        if (result.current.state == TransferState.NEGOTIATING &&
+            result.previous?.state != TransferState.NEGOTIATING
+        ) {
+            // A fresh negotiation may reach a different runtime instance on
+            // the peer (adoption after process death), which has never seen
+            // this negotiation's metadata. The duplicate suppression in the
+            // SendMetadata effect must therefore restart at every entry into
+            // NEGOTIATING, not only at BeginNegotiation.
+            metadataSent = false
+        }
         val outcomes = mutableListOf<TransferEvent>()
         for ((index, effect) in result.effects.withIndex()) {
             when (val step = execute(effect, result, index)) {

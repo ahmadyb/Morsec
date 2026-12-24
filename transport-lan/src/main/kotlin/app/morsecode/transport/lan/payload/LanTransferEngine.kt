@@ -38,6 +38,8 @@ import app.morsecode.core.transfer.runtime.SingleFileRuntime
 import app.morsecode.core.transfer.runtime.SingleFileTransport
 import app.morsecode.core.transfer.command.TransferCommand
 import app.morsecode.core.transfer.session.MonotonicClock
+import app.morsecode.core.transfer.session.PairableControlSession
+import app.morsecode.transport.lan.TransferSurrenderingSession
 import app.morsecode.core.transfer.session.SecureControlRecord
 import app.morsecode.core.transfer.session.SecureRecordType
 import app.morsecode.transport.lan.security.AuthenticatedControlAuthority
@@ -46,6 +48,7 @@ import app.morsecode.transport.lan.security.LanMultiplexedReceive
 import app.morsecode.transport.lan.security.LanMultiplexedRecordChannel
 import app.morsecode.transport.lan.security.LanMultiplexedSend
 import app.morsecode.transport.lan.security.MonotonicSocketDeadline
+import app.morsecode.transport.lan.security.SecureLanControlChannel
 import app.morsecode.transport.lan.security.SharedDeadlineScheduler
 import java.io.File
 import java.io.FileInputStream
@@ -53,7 +56,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
-import java.util.concurrent.CompletableDeferred
+import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -78,12 +81,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Why a command was refused. Refusals never mutate a delivery. */
 public enum class LanTransferRefusal {
-    public SESSION_CLOSED,
-    public QUEUE_FULL,
-    public UNKNOWN_TRANSFER,
-    public SOURCE_CHANGED,
-    public UNSUPPORTED_PROFILE,
-    public INVALID_STATE,
+    SESSION_CLOSED,
+    QUEUE_FULL,
+    UNKNOWN_TRANSFER,
+    SOURCE_CHANGED,
+    UNSUPPORTED_PROFILE,
+    INVALID_STATE,
 }
 
 /** The outcome of one engine command. */
@@ -120,7 +123,7 @@ public fun lanSha256OfSource(source: TransferSource): Sha256Digest? {
     val reader = (opened as? TypedSourceOpen.Opened)?.reader ?: return null
     val accumulator = Sha256Accumulator()
     val buffer = ByteArray(64 * 1024)
-    return try {
+    try {
         while (true) {
             when (val result = reader.read(buffer, 0, buffer.size)) {
                 is SourceReadResult.Data -> accumulator.update(buffer, 0, result.count)
@@ -129,14 +132,14 @@ public fun lanSha256OfSource(source: TransferSource): Sha256Digest? {
             }
         }
     } catch (_: Exception) {
-        null
+        return null
     } finally {
         runCatching { reader.close() }
     }
 }
 
 /** Makes the deadline and multiplexer share one physical close of the authenticated socket. */
-private class LanOwnedSocket(private val delegate: Socket) : Socket() {
+internal class LanOwnedSocket(private val delegate: Socket) : Socket() {
     private val closedOnce = AtomicBoolean(false)
     override fun getInputStream(): InputStream = delegate.getInputStream()
     override fun getOutputStream(): OutputStream = delegate.getOutputStream()
@@ -205,7 +208,7 @@ internal class LanTransferEngine(
                 role = keys.localRole, clock = clock, expiresAtElapsedMillis = claimed.expiresAtElapsedMillis,
             )
             mux = channel
-            val lease = LanTransferLease(authority, channel, clock, claimed.expiresAtElapsedMillis)
+            val lease = LanTransferLease({ authority.isClosed() }, channel, clock, claimed.expiresAtElapsedMillis)
             val session = LanTransferSession(
                 authority = authority, capability = keys, socket = ownedSocket, mux = channel,
                 lease = lease, clock = clock, scheduler = scheduler,
@@ -224,6 +227,105 @@ internal class LanTransferEngine(
             return refused()
         }
     }
+
+    /**
+     * Starts a transfer session over inputs surrendered by an installed
+     * control channel (the production pairing path, where the authority was
+     * already claimed inside the provider). The surrender is single-use: any
+     * refusal here destroys the inputs rather than returning them, because a
+     * half-started multiplexer must never be handed back to control-only use.
+     */
+    fun attachSurrendered(
+        inputs: SecureLanControlChannel.SurrenderedTransferInputs,
+        onControl: (SecureControlRecord) -> Unit,
+    ): LanTransferSession? {
+        val ownedSocket = LanOwnedSocket(inputs.socket)
+        val keys = inputs.payloadKeys
+        var mux: LanMultiplexedRecordChannel? = null
+        fun refused(): LanTransferSession? {
+            runCatching { mux?.close() }
+            runCatching { inputs.payloadLayer.close() }
+            runCatching { keys.close() }
+            runCatching { inputs.recordLayer.close() }
+            runCatching { ownedSocket.close() }
+            return null
+        }
+        try {
+            val now = clock.nowMillis()
+            if (now < 0L || now >= inputs.expiresAtElapsedMillis) return refused()
+            if (inputs.recordLayer.sessionId != keys.sessionId ||
+                keys.expiryElapsedMillis != inputs.expiresAtElapsedMillis
+            ) return refused()
+            val channel = LanMultiplexedRecordChannel(
+                socket = ownedSocket, controlLayer = inputs.recordLayer, payloadLayer = inputs.payloadLayer,
+                role = keys.localRole, clock = clock, expiresAtElapsedMillis = inputs.expiresAtElapsedMillis,
+            )
+            mux = channel
+            val lease = LanTransferLease({ false }, channel, clock, inputs.expiresAtElapsedMillis)
+            val session = LanTransferSession(
+                authority = null, capability = keys, socket = ownedSocket, mux = channel,
+                lease = lease, clock = clock, scheduler = scheduler,
+                store = store, partialStore = partialStore, receivedDir = receivedDir,
+                logicalSessionId = keys.sessionId, expiresAtElapsedMillis = inputs.expiresAtElapsedMillis,
+                onControl = onControl, listener = listener,
+            )
+            session.startDeadline()
+            if (!session.isOpen()) {
+                session.close()
+                return null
+            }
+            session.startWorker()
+            return session
+        } catch (_: Exception) {
+            return refused()
+        }
+    }
+}
+
+/**
+ * Everything a caller must supply to run transfers over a paired LAN
+ * session. The store is the durable snapshot store, [partialStore] stages
+ * inbound partials app-privately, and [receivedDir] is where verified
+ * inbound files are published. [listener] receives every observer snapshot
+ * on the session worker thread and must be fast and non-blocking.
+ */
+public class LanTransferSessionConfig(
+    public val store: TransferSnapshotStore,
+    public val partialStore: AppPrivatePartialStore,
+    public val receivedDir: File,
+    public val clock: MonotonicClock,
+    public val onControl: (SecureControlRecord) -> Unit = {},
+    public val listener: (TransferSnapshot) -> Unit = {},
+) {
+    override fun toString(): String = "LanTransferSessionConfig([redacted])"
+}
+
+/**
+ * Opens the transfer session for one paired control session.
+ *
+ * Succeeds only when [session] is a LAN control session whose pairing
+ * completed and whose payload capability has not been surrendered yet: the
+ * surrender moves the socket, the control record layer and the claimed
+ * payload layer into the engine atomically, and afterwards this session's
+ * control-only record API refuses every call. Returns null for any other
+ * session, an unpaired session, or an already-surrendered one. A null here
+ * never partially consumes the session -- refusal before surrender leaves
+ * the control channel live; refusal after surrender destroys the inputs.
+ */
+public fun openLanTransferSession(
+    session: PairableControlSession,
+    config: LanTransferSessionConfig,
+): LanTransferSession? {
+    val surrendering = session as? TransferSurrenderingSession ?: return null
+    val inputs = surrendering.surrenderTransferInputs() ?: return null
+    val engine = LanTransferEngine(
+        store = config.store,
+        partialStore = config.partialStore,
+        receivedDir = config.receivedDir,
+        clock = config.clock,
+        listener = config.listener,
+    )
+    return engine.attachSurrendered(inputs, config.onControl)
 }
 
 /**
@@ -233,7 +335,7 @@ internal class LanTransferEngine(
  * snapshots of the last observer-reported state.
  */
 public class LanTransferSession internal constructor(
-    private val authority: AuthenticatedControlAuthority,
+    private val authority: AuthenticatedControlAuthority?,
     private val capability: LanPayloadKeySchedule,
     private val socket: LanOwnedSocket,
     private val mux: LanMultiplexedRecordChannel,
@@ -448,7 +550,7 @@ public class LanTransferSession internal constructor(
         }
         runCatching { deadline?.complete() }
         runCatching { capability.close() }
-        runCatching { authority.close() }
+        runCatching { authority?.close() }
         runCatching { socket.close() }
     }
 

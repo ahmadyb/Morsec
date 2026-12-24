@@ -34,6 +34,9 @@ import app.morsecode.transport.lan.security.pairing.EnteredCodePairingInteractio
 import app.morsecode.transport.lan.security.pairing.EnteredCodePairingPrompter
 import app.morsecode.transport.lan.security.pairing.EnteredCodePairingSlot
 import app.morsecode.transport.lan.security.pairing.IntendedPeerContext
+import app.morsecode.transport.lan.security.pairing.LanPairingPrompter
+import app.morsecode.transport.lan.security.pairing.LanPairingPrompterAdapter
+import app.morsecode.transport.lan.security.SecureLanControlChannel
 import app.morsecode.transport.lan.security.ControlEstablishmentObserver
 import app.morsecode.transport.lan.security.PairingAdmissionScope
 import app.morsecode.transport.lan.security.SecurePairingAttemptLimiter
@@ -175,6 +178,12 @@ public class LanPeerDiscoveryProvider(
     context: Context,
     private val clock: MonotonicClock = MonotonicClock { SystemClock.elapsedRealtime() },
     private val peerInstanceIdFactory: () -> PeerInstanceId = ::generatePeerInstanceId,
+    /**
+     * Who answers the pairing questions. The default shows nothing and answers nothing, so a
+     * provider with no screen attached fails every pairing closed at its deadline; a screen is
+     * installed through this parameter and answers through the prompt handles it receives.
+     */
+    private val pairingPrompter: LanPairingPrompter = LanPairingPrompter.None,
 ) : PeerDiscoveryProvider {
     private val appContext: Context = context.applicationContext
 
@@ -223,6 +232,7 @@ public class LanPeerDiscoveryProvider(
                 peerInstanceId = localPeerId,
                 onClosed = { closedLease -> clearLease(closedLease) },
                 establishmentObserver = establishmentObserver,
+                pairingPrompter = pairingPrompter,
             )
         } catch (_: RuntimeException) {
             return DiscoveryStartResult.Failed(SessionFailure(SessionFailureCode.INVALID_REQUEST))
@@ -303,6 +313,7 @@ public class LanPeerDiscoveryProvider(
         peerInstanceId: PeerInstanceId,
         private val onClosed: (LanDiscoveryLease) -> Unit,
         private val establishmentObserver: ControlEstablishmentObserver,
+        private val pairingPrompter: LanPairingPrompter,
     ) : DiscoveryLease {
         private val closed = AtomicBoolean(false)
         private val networkDirty = AtomicBoolean(true)
@@ -1340,8 +1351,16 @@ public class LanPeerDiscoveryProvider(
             negotiatedSession: app.morsecode.core.transfer.session.NegotiatedSession,
             private val role: SecurePeerRole,
             private val onClosed: () -> Unit,
-        ) : PairableControlSession {
+        ) : PairableControlSession, TransferSurrenderingSession {
             private val closedSession = AtomicBoolean(false)
+
+            /**
+             * True once the transfer engine owns the socket and both record layers. Guarded by
+             * this session's own lock together with [close], so the handover and a racing close
+             * can never both touch the socket: whichever runs second sees the other's outcome.
+             */
+            @Volatile
+            private var transferSurrendered = false
             private val pairingStarted = AtomicBoolean(false)
             private val activePairing = AtomicReference<LanSecureSessionOperation?>(null)
 
@@ -1385,11 +1404,22 @@ public class LanPeerDiscoveryProvider(
                 // shared gate, so one compare-and-set decides between this pairing and any other
                 // one for the same session -- and a refusal costs nothing, because the gate is
                 // taken before a bridge exists.
-                val bridge = enteredCodePairing.open(NoInteractionSurfacePrompter)
+                // A screen-backed prompter is adapted to the bridge; the inert default keeps the
+                // historical no-surface behaviour bit for bit. Binding happens before the
+                // operation starts, so no prompt can fire against an unbound adapter.
+                val adapter = LanPairingPrompterAdapter(pairingPrompter)
+                val internalPrompter: EnteredCodePairingPrompter =
+                    if (pairingPrompter === LanPairingPrompter.None) {
+                        NoInteractionSurfacePrompter
+                    } else {
+                        adapter
+                    }
+                val bridge = enteredCodePairing.open(internalPrompter)
                     ?: run {
                         postSecurePairingFailure(listener, SessionFailureCode.SECURE_SESSION_ALREADY_STARTED)
                         return NoopSecureSessionOperation
                     }
+                adapter.bind(bridge)
                 val operation = LanSecureSessionOperation(listener, bridge)
                 activePairing.set(operation)
                 if (closed.get() || closedSession.get()) {
@@ -1460,6 +1490,27 @@ public class LanPeerDiscoveryProvider(
                 return channel.receive()
             }
 
+            /**
+             * Hands the installed secure channel to the transfer engine, once.
+             *
+             * Synchronized with [close] on this session: whichever acquires the lock first wins.
+             * A surrender that loses to close sees a closed session and refuses; a close that
+             * loses to surrender skips the channel and socket it no longer owns. After a
+             * successful surrender the control-only record API refuses every call (there is no
+             * channel left to speak through), and closing this session releases only the
+             * discovery-side bookkeeping -- the engine session owns teardown of the wire.
+             */
+            @Synchronized
+            override fun surrenderTransferInputs(): SecureLanControlChannel.SurrenderedTransferInputs? {
+                if (closedSession.get() || transferSurrendered) return null
+                val channel = secureControlChannel ?: return null
+                val inputs = channel.surrenderForTransfer() ?: return null
+                transferSurrendered = true
+                secureControlChannel = null
+                secureExpiresAtElapsedMillis = null
+                return inputs
+            }
+
             private fun postSecurePairingFailure(
                 listener: app.morsecode.core.transfer.session.SecurePairingListener,
                 code: SessionFailureCode,
@@ -1477,10 +1528,15 @@ public class LanPeerDiscoveryProvider(
                 // screen that is being dismissed cannot approve a pairing on its way out.
                 enteredCodePairing.closeOnce()
                 activePairing.get()?.cancel()
-                secureControlChannel?.close()
+                if (!transferSurrendered) {
+                    // Not surrendered: this session still owns the channel and the socket. After
+                    // a surrender the engine owns both, and touching either here would tear down
+                    // a live transfer session from underneath its worker.
+                    secureControlChannel?.close()
+                    closeSocket(activeSocket)
+                }
                 secureControlChannel = null
                 secureExpiresAtElapsedMillis = null
-                closeSocket(activeSocket)
                 onClosed()
             }
 
@@ -1700,4 +1756,19 @@ public class LanPeerDiscoveryProvider(
         }
     }
 
+}
+
+/**
+ * A control session that can hand its authenticated wire to the transfer engine.
+ *
+ * Implemented only by the LAN provider's own sessions. The surrender is the
+ * single production activation path for payload transfer: pairing installs a
+ * control-only channel, and exactly one surrender moves the socket, the
+ * control record layer and the claimed payload layer into the engine. Before
+ * it, payload transfer is structurally impossible; after it, this session's
+ * control-only API is dead and the engine owns the wire.
+ */
+internal interface TransferSurrenderingSession {
+    /** The surrendered wire inputs, or null when unpaired, closed, or already surrendered. */
+    fun surrenderTransferInputs(): SecureLanControlChannel.SurrenderedTransferInputs?
 }

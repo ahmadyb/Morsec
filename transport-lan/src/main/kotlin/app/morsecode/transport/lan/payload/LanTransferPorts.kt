@@ -55,9 +55,16 @@ import java.util.concurrent.atomic.AtomicReference
  * verification), extended with resume-aware opens at a confirmed offset.
  */
 
-/** Liveness tied to the claimed authority, the multiplexer and the authenticated expiry. */
+/**
+ * Liveness tied to the claimed authority, the multiplexer and the authenticated expiry.
+ *
+ * [authorityClosed] is a predicate rather than the authority itself: the
+ * production pairing path surrenders its channel without an authority ever
+ * reaching the engine (the claim happened inside the provider), and its
+ * liveness answer is simply "never closed out from under the multiplexer".
+ */
 internal class LanTransferLease(
-    private val authority: AuthenticatedControlAuthority,
+    private val authorityClosed: () -> Boolean,
     private val mux: LanMultiplexedRecordChannel,
     private val clock: MonotonicClock,
     private val expiresAt: Long,
@@ -66,7 +73,7 @@ internal class LanTransferLease(
 
     @Synchronized
     fun live(): Boolean {
-        if (authority.isClosed() || !mux.isOpen()) return false
+        if (authorityClosed() || !mux.isOpen()) return false
         val now = try { clock.nowMillis() } catch (_: Exception) { -1L }
         if (now < 0L || (lastNow >= 0L && now < lastNow) || now >= expiresAt) {
             mux.close()

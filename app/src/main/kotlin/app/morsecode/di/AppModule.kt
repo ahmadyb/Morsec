@@ -9,6 +9,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
+import app.morsecode.transport.lan.security.pairing.LanPairingPrompter
 import dagger.hilt.components.SingletonComponent
 import java.util.Locale
 import javax.inject.Singleton
@@ -36,6 +37,15 @@ public object AppModule {
     @Provides
     public fun provideFormatters(units: UnitLabels): MorseFormatters =
         MorseFormatters(Locale.getDefault(), units)
+
+    /**
+     * Until the pairing screen exists this is the inert prompter: pairing questions are shown
+     * nowhere and answered by nobody, so pairing fails closed at its deadline rather than ever
+     * approving by default. The screen's prompter replaces this binding, not the protocol.
+     */
+    @Provides
+    @Singleton
+    public fun provideLanPairingPrompter(): LanPairingPrompter = LanPairingPrompter.None
 }
 
 internal class AndroidUnitLabels(private val resources: Resources) : UnitLabels {
