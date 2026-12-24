@@ -231,6 +231,23 @@ class LanMultiplexedRecordChannelTest {
     }
 
     @Test(timeout = 30_000L)
+    fun aRecordArrivingJustBeforeTheDeadlineStillAssembles() {
+        // The caller's deadline bounds the wait for a record to START. Here the prefix lands
+        // immediately but the rest arrives 400 ms later -- long past the 150 ms deadline. The
+        // first byte anchors a full assembly budget, so the record completes instead of dying
+        // mid-header; without anchoring this is the idle-caller race that killed engine
+        // sessions whose peers wrote just inside their wakeup window.
+        Harness().use { harness ->
+            val wire = harness.peerControlWire(SecureRecordType.PING)
+            val writer = harness.writeInPiecesAsync(wire, cuts = listOf(4), pauseMillis = 400L)
+            val reader = harness.standaloneClient()
+
+            assertControl(reader.receiveNext(harness.deadline(150L)), SecureRecordType.PING)
+            writer.join(5_000L)
+        }
+    }
+
+    @Test(timeout = 30_000L)
     fun aCancellationAtTheBoundaryKeepsTheStream() {
         Harness().use { harness ->
             val cancelled = AtomicBoolean(false)
