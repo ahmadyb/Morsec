@@ -117,13 +117,31 @@ dependencies {
  * enclosing script object survives that: both were observed arriving null at execution time in
  * runs 38042110197 and 38042959500. `inputs.files` is task state, so it is retained, and reading
  * it inside the action keeps this working if the configuration cache is ever enabled.
+ *
+ * The configuration is resolved through an artifact view restricted to external module
+ * components, exactly like the root security-lock task. A raw configuration carries no artifact
+ * type, and this module's runtime classpath now contains sibling Android library projects whose
+ * several published variants Gradle cannot choose between without one. The byte check that
+ * follows this task covers downloaded external artifacts only, never project output, so the
+ * restriction loses nothing it was meant to prove.
  */
 tasks.register("downloadDebugRuntimeArtifacts") {
     group = "verification"
     description = "Downloads debug runtime artifacts so their bytes can be verified before use."
     inputs.files(
         objects.fileCollection().from(
-            provider { configurations.getByName("debugRuntimeClasspath") },
+            provider {
+                configurations.getByName("debugRuntimeClasspath")
+                    .incoming
+                    .artifactView {
+                        lenient(true)
+                        componentFilter { id ->
+                            id is org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                        }
+                    }
+                    .artifacts
+                    .artifactFiles
+            },
         ),
     )
     doLast {
