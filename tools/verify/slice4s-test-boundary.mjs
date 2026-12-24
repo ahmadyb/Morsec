@@ -37,7 +37,7 @@ const PIN = {
   // Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) and the
   // production transfer engine that now calls it. All production source/build
   // files remain fingerprinted; the pin is reviewed at each checkpoint.
-  production: '0e1f630fc002370c4e73a8e56527a1d98c2186b15f646e8e2554072327c5414d',
+  production: '25742f3c7b8d4d7ccb79b71568fa857b1f6340e550f70dd12b516bc2bfeca2da',
   gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
   readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',

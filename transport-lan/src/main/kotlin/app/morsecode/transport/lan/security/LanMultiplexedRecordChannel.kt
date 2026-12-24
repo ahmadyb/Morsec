@@ -191,13 +191,21 @@ internal class LanMultiplexedRecordChannel(
     /**
      * Reads exactly one record and returns it typed.
      *
-     * The deadline is absolute, in the same monotonic milliseconds as the session. When it is not
-     * supplied the call gets the smaller of the control read budget and the session's remaining
-     * lifetime, so a record can never outlive the session that authorises it.
+     * The deadline is absolute, in the same monotonic milliseconds as the session, and bounds
+     * how long the caller waits for a record to START. Once its first byte lands the record is
+     * guaranteed at least a full control-record budget from that byte to finish assembling
+     * (see [RecordDeadlineBox]); the caller's deadline can only extend that, and the session
+     * expiry always caps it. When no deadline is supplied the call waits at most one control
+     * read budget, so a record can never outlive the session that authorises it.
      */
     fun receiveNext(
         deadlineElapsedMillis: Long = operationDeadlineMillis(),
     ): LanMultiplexedReceive = synchronized(readLock) {
+        // The caller's deadline bounds how long we wait for a record to START. The moment its
+        // first byte lands, [readInto] re-anchors this box to at least a full control-record
+        // budget from that byte (capped at the session expiry): a record that arrives just
+        // inside an idle wait must not be killed mid-header for the sin of arriving late.
+        val deadlineBox = RecordDeadlineBox(deadlineElapsedMillis)
         unavailableFailure()?.let { return LanMultiplexedReceive.Refused(it) }
 
         val input: InputStream = try {
@@ -210,14 +218,14 @@ internal class LanMultiplexedRecordChannel(
 
         val prefix = ByteArray(PREFIX_BYTES)
         try {
-            when (val read = readInto(input, prefix, 0, PREFIX_BYTES, deadlineElapsedMillis)) {
+            when (val read = readInto(input, prefix, 0, PREFIX_BYTES, deadlineBox)) {
                 is ReadOutcome.Partial -> return interrupted(read.bytesRead, read.cancelled)
                 is ReadOutcome.Complete -> Unit
             }
             return when {
-                matches(prefix, MSR1_MAGIC) -> readControl(input, prefix, deadlineElapsedMillis)
+                matches(prefix, MSR1_MAGIC) -> readControl(input, prefix, deadlineBox)
                 matches(prefix, LanPayloadRecordFormat.magicBytes()) ->
-                    readPayload(input, prefix, deadlineElapsedMillis)
+                    readPayload(input, prefix, deadlineBox)
                 // A stream whose next four bytes are neither format has no boundary to resynchronise
                 // to, so this is the end of the connection rather than a record to skip.
                 else -> LanMultiplexedReceive.Refused(
@@ -244,13 +252,13 @@ internal class LanMultiplexedRecordChannel(
     private fun readControl(
         input: InputStream,
         prefix: ByteArray,
-        deadlineElapsedMillis: Long,
+        deadlineBox: RecordDeadlineBox,
     ): LanMultiplexedReceive {
         readStageForDiagnostics = "control_header"
         val header = ByteArray(SecureRecordCodec.HEADER_SIZE_BYTES)
         prefix.copyInto(header)
         val restOfHeader = SecureRecordCodec.HEADER_SIZE_BYTES - PREFIX_BYTES
-        when (val read = readInto(input, header, PREFIX_BYTES, restOfHeader, deadlineElapsedMillis)) {
+        when (val read = readInto(input, header, PREFIX_BYTES, restOfHeader, deadlineBox)) {
             is ReadOutcome.Partial -> {
                 val consumed = PREFIX_BYTES + read.bytesRead
                 header.fill(0)
@@ -283,7 +291,7 @@ internal class LanMultiplexedRecordChannel(
                     frame,
                     SecureRecordCodec.HEADER_SIZE_BYTES,
                     frameSize - SecureRecordCodec.HEADER_SIZE_BYTES,
-                    deadlineElapsedMillis,
+                    deadlineBox,
                 )
             ) {
                 is ReadOutcome.Partial -> {
@@ -328,13 +336,13 @@ internal class LanMultiplexedRecordChannel(
     private fun readPayload(
         input: InputStream,
         prefix: ByteArray,
-        deadlineElapsedMillis: Long,
+        deadlineBox: RecordDeadlineBox,
     ): LanMultiplexedReceive {
         readStageForDiagnostics = "payload_header"
         val header = ByteArray(LanPayloadRecordFormat.PAYLOAD_RECORD_HEADER_BYTES)
         prefix.copyInto(header)
         val restOfHeader = LanPayloadRecordFormat.PAYLOAD_RECORD_HEADER_BYTES - PREFIX_BYTES
-        when (val read = readInto(input, header, PREFIX_BYTES, restOfHeader, deadlineElapsedMillis)) {
+        when (val read = readInto(input, header, PREFIX_BYTES, restOfHeader, deadlineBox)) {
             is ReadOutcome.Partial -> {
                 val consumed = PREFIX_BYTES + read.bytesRead
                 header.fill(0)
@@ -367,7 +375,7 @@ internal class LanMultiplexedRecordChannel(
                     record,
                     LanPayloadRecordFormat.PAYLOAD_RECORD_HEADER_BYTES,
                     total - LanPayloadRecordFormat.PAYLOAD_RECORD_HEADER_BYTES,
-                    deadlineElapsedMillis,
+                    deadlineBox,
                 )
             ) {
                 is ReadOutcome.Partial -> {
@@ -681,12 +689,25 @@ internal class LanMultiplexedRecordChannel(
      * absolute deadline is the only thing that ends the operation, and a peer that is slow but
      * progressing runs until that deadline rather than until a slice.
      */
+    /**
+     * One record's assembly deadline, shared across its prefix/header/body stages.
+     *
+     * Starts at the caller's deadline (the bound on waiting for the record to start) and is
+     * re-anchored by [readInto] when the record's first byte lands: from that moment the record
+     * has at least a full control-record IO budget to finish assembling, never beyond the
+     * session expiry. A peer that trickles a record is still cut off -- one budget from its
+     * first byte, not one per byte.
+     */
+    private class RecordDeadlineBox(var value: Long) {
+        var anchored: Boolean = false
+    }
+
     private fun readInto(
         input: InputStream,
         destination: ByteArray,
         from: Int,
         count: Int,
-        deadlineElapsedMillis: Long,
+        deadlineBox: RecordDeadlineBox,
     ): ReadOutcome {
         var position = from
         val end = from + count
@@ -700,7 +721,7 @@ internal class LanMultiplexedRecordChannel(
             }
             val now = observeNow()
                 ?: throw TerminalReadFailure(SessionFailureCode.INTERNAL_TRANSPORT_FAILURE)
-            val remaining = deadlineElapsedMillis - now
+            val remaining = deadlineBox.value - now
             if (remaining <= 0L) {
                 return ReadOutcome.Partial(position - from, cancelled = false)
             }
@@ -717,7 +738,25 @@ internal class LanMultiplexedRecordChannel(
                 continue
             }
             if (read < 0) throw EOFException()
-            if (read > 0) position += read
+            if (read > 0) {
+                position += read
+                if (!deadlineBox.anchored) {
+                    // First byte of the record: the assembly budget runs from HERE, not from
+                    // when the caller happened to start waiting. The caller's deadline can
+                    // only extend it, and the session expiry always caps it.
+                    deadlineBox.anchored = true
+                    val firstByteAt = observeNow()
+                        ?: throw TerminalReadFailure(SessionFailureCode.INTERNAL_TRANSPORT_FAILURE)
+                    val budgetDeadline = minOf(
+                        saturatingAdd(
+                            firstByteAt,
+                            SecureSessionLimits.CONTROL_RECORD_IO_TIMEOUT_MILLIS.toLong(),
+                        ),
+                        expiresAtElapsedMillis,
+                    )
+                    if (budgetDeadline > deadlineBox.value) deadlineBox.value = budgetDeadline
+                }
+            }
         }
         return ReadOutcome.Complete()
     }

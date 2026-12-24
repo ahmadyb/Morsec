@@ -516,12 +516,11 @@ public class LanTransferSession internal constructor(
                     noteExit("lease_expired")
                     break
                 }
-                // A per-record budget, never a poll: the multiplexer terminates
-                // the channel if a deadline expires after consuming part of a
-                // record, so short polls kill sessions on fragmented records.
-                // The trade-off is command latency while the peer is silent:
-                // submissions drain at the next record boundary or budget
-                // expiry, never mid-record. (Waking the read through the mux's
+                // The deadline bounds the IDLE wait: submissions drain at
+                // least this often while the peer is silent. Once a record's
+                // first byte lands the multiplexer re-anchors its budget to
+                // that byte, so a record arriving just inside the window
+                // still assembles fully. (Waking the read through the mux's
                 // cancellation hook would race arriving records: cancellation
                 // inside a record is terminal by design.)
                 val readDeadline = minOf(
