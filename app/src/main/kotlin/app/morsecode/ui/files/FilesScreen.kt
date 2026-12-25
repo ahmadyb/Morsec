@@ -243,12 +243,14 @@ public fun FilesScreen(
                     }
                 },
                 onSend = {
-                    val uris = viewModel.selectedItems()
-                        .mapNotNull { item -> item.uriString?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } }
-                    if (uris.isNotEmpty() && onSendItems != null) {
-                        onSendItems(uris, sendFeedback)
-                    } else {
-                        Toast.makeText(context, sendNoneMessage, Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        val uris = viewModel.selectedItems()
+                            .mapNotNull { item -> item.uriString?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } }
+                        if (uris.isNotEmpty() && onSendItems != null) {
+                            onSendItems(uris, sendFeedback)
+                        } else {
+                            Toast.makeText(context, sendNoneMessage, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onClear = viewModel::clearSelection,

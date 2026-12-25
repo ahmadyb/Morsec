@@ -73,6 +73,10 @@ public fun HistoryScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = MorseTheme.colors
+    val metrics = MorseTheme.metrics
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val sendNoneMessage = stringResource(R.string.transfer_added_none)
     val sendOneFormat = stringResource(R.string.transfer_added_one)
     val sendManyFormat = stringResource(R.string.transfer_added_many)
@@ -84,10 +88,6 @@ public fun HistoryScreen(
         }
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
-    val metrics = MorseTheme.metrics
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
 
     MorseTabScaffold(selected = MorseDestination.HISTORY, onNavigate = onNavigate) {
         MorseScreenHeader(

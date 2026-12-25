@@ -320,7 +320,7 @@ public class LanTransferCoordinator @Inject constructor(
             ?: LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
 
     /** Cancels one delivery; an inbound partial is deleted, never published. */
-    override suspend fun cancel(transferId: TransferId, reason: String = ""): LanTransferCommandResult =
+    override suspend fun cancel(transferId: TransferId, reason: String): LanTransferCommandResult =
         synchronized(lifecycleLock) { engine }?.cancel(transferId, reason)
             ?: LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
 
