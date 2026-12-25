@@ -208,8 +208,11 @@ const PAYLOAD_CHAIN_FILES = new Set([
   // The app-side coordinator is the one production caller allowed to open a
   // surrendered transfer session and enqueue outbound deliveries. It owns no
   // framing, derives no key and opens no socket; it composes the already-
-  // paired session with the engine facade, nothing more.
+  // paired session with the engine facade, nothing more. Its gateway seam is
+  // the same composition seen from the view models: flows and commands only,
+  // never a socket, a record layer or an authority.
   'app/src/main/kotlin/app/morsecode/transfer/LanTransferCoordinator.kt',
+  'app/src/main/kotlin/app/morsecode/transfer/LanTransferGateway.kt',
 ]);
 
 /** Every production file that may mention payload state at all. */
@@ -1904,7 +1907,7 @@ function verify() {
     .map((f) => f.path);
   const unauthorizedImporters = importingFiles.filter((path) => !PAYLOAD_CHAIN_FILES.has(path));
   check(
-    'only the coordinator, the authority and the control channel import the payload package',
+    'only the coordinator (and its gateway seam), the authority and the control channel import the payload package',
     unauthorizedImporters.length === 0,
     unauthorizedImporters.join(', ') || importingFiles.map((p) => p.replace(/^.*\//, '')).join(', '),
   );
@@ -2254,11 +2257,12 @@ function verify() {
     .filter((f) => composesStorageWithTransport(f.text))
     .map((f) => f.path);
   check(
-    'only the transfer engine files and the app coordinator compose the storage module with the transport module',
-    compositions.length === 3 &&
+    'only the transfer engine files and the app coordinator (and its gateway seam) compose the storage module with the transport module',
+    compositions.length === 4 &&
       compositions.includes(PAYLOAD_ENGINE_PATH) &&
       compositions.includes(PAYLOAD_PORTS_PATH) &&
-      compositions.includes('app/src/main/kotlin/app/morsecode/transfer/LanTransferCoordinator.kt'),
+      compositions.includes('app/src/main/kotlin/app/morsecode/transfer/LanTransferCoordinator.kt') &&
+      compositions.includes('app/src/main/kotlin/app/morsecode/transfer/LanTransferGateway.kt'),
     compositions.join(', ') || 'no composition site',
   );
 
