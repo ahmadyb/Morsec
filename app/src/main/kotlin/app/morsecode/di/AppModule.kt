@@ -2,6 +2,8 @@ package app.morsecode.di
 
 import android.content.Context
 import android.content.res.Resources
+import app.morsecode.transfer.LanTransferCoordinator
+import app.morsecode.transfer.LanTransferGateway
 import app.morsecode.transfer.PairingPromptState
 import app.morsecode.R
 import app.morsecode.core.model.MorseFormatters
@@ -48,6 +50,16 @@ public object AppModule {
     @Provides
     @Singleton
     public fun provideLanPairingPrompter(state: PairingPromptState): LanPairingPrompter = state
+
+    /**
+     * The one production transfer gateway. View models depend on [LanTransferGateway], never
+     * on the coordinator concrete class, so tests can script the wire-facing seam without a
+     * socket while production always runs the real coordinator.
+     */
+    @Provides
+    @Singleton
+    public fun provideLanTransferGateway(coordinator: LanTransferCoordinator): LanTransferGateway =
+        coordinator
 }
 
 internal class AndroidUnitLabels(private val resources: Resources) : UnitLabels {
