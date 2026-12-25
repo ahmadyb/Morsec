@@ -92,10 +92,11 @@ import java.util.concurrent.locks.ReentrantLock
  *   class, so no caller can put arbitrary bytes on the payload path and call it a frame.
  *
  * STATUS
- *   Inert. No production call site constructs this type; the live provider still installs the
- *   control-only channel, `PayloadTransferGate` still refuses every session, `CURRENT_MILESTONE` is
- *   2 and `TRANSFER_ENGINE` is still gated. Experimental, project-defined, not independently
- *   cryptographically reviewed; see doc/security/owner-risk-waiver-2026-10-19.md.
+ *   Live. The transfer engine constructs this type over a surrendered authenticated session;
+ *   the provider still installs the control-only channel first, and the engine may take over
+ *   only through the one-time surrender, after payload authorisation at attach. Experimental,
+ *   project-defined, not independently cryptographically reviewed; see
+ *   doc/security/owner-risk-waiver-2026-10-19.md.
  */
 
 /** What one call to [LanMultiplexedRecordChannel.receiveNext] produced. */

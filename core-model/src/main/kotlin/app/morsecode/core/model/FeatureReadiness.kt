@@ -46,7 +46,7 @@ public enum class FeatureArea(
     LAN_TRANSPORT("lan_transport", 6),
 
     /** Google Play services Nearby Connections transport. */
-    NEARBY_TRANSPORT("nearby_transport", 7),
+    NEARBY_TRANSPORT("nearby_transport", 10),
 
     /** Foreground service, notification controls, process-death recovery. */
     BACKGROUND_SERVICE("background_service", 8),
@@ -55,16 +55,16 @@ public enum class FeatureArea(
     SESSIONS_AND_BROADCAST("sessions_and_broadcast", 9),
 
     /** Image viewer, Media3 music and video playback. */
-    MEDIA_PLAYBACK("media_playback", 10),
+    MEDIA_PLAYBACK("media_playback", 11),
 
     /** Embedded HTTP server, local JSON API and browser session approval. */
-    WEBSHARE_SERVER("webshare_server", 11),
+    WEBSHARE_SERVER("webshare_server", 12),
 
     /** TypeScript WebShare client: browse, upload, download, range playback. */
-    WEBSHARE_CLIENT("webshare_client", 12),
+    WEBSHARE_CLIENT("webshare_client", 13),
 
     /** Play services readiness check inside the Connection Doctor. */
-    DOCTOR_NEARBY("doctor_nearby", 7),
+    DOCTOR_NEARBY("doctor_nearby", 10),
 }
 
 /**
@@ -74,8 +74,8 @@ public enum class FeatureArea(
  * tools/verify asserts that it has reached the final milestone before release.
  */
 public object FeatureReadiness {
-    public const val CURRENT_MILESTONE: Int = 2
-    public const val FINAL_MILESTONE: Int = 12
+    public const val CURRENT_MILESTONE: Int = 8
+    public const val FINAL_MILESTONE: Int = 13
 
     public fun isAvailable(area: FeatureArea): Boolean = area.deliveredInMilestone <= CURRENT_MILESTONE
 

@@ -28,10 +28,11 @@
  *   the schedule cannot act without a record layer being claimed from it, and no production caller
  *   claims one in this slice.
  *
- *   It is still not consulted by the payload gate, and that gate still refuses unconditionally. The
- *   type deliberately does not name the transfer-facing APIs even in comments, so the static
- *   verifier can keep treating any occurrence of them in this file as a defect rather than a
- *   documentation style choice.
+ *   The payload gate consults this authority at engine attach: the engine mints its opaque
+ *   token from the claimed channel's materials (see the engine in the payload package) and the
+ *   gate authorises only that presentation. This type deliberately does not name the
+ *   transfer-facing APIs even in comments, so the static verifier can keep treating any
+ *   occurrence of them in this file as a defect rather than a documentation style choice.
  *
  * ACCESSIBILITY
  *   The class is `internal` to `:transport-lan` -- the module that owns the channel, the record layer,

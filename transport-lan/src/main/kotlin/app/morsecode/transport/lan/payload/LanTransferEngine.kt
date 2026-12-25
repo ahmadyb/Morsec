@@ -41,6 +41,9 @@ import app.morsecode.core.transfer.session.MonotonicClock
 import app.morsecode.core.transfer.session.PairableControlSession
 import app.morsecode.transport.lan.TransferSurrenderingSession
 import app.morsecode.core.transfer.session.SecureControlRecord
+import app.morsecode.core.transfer.session.PayloadTransferGate
+import app.morsecode.core.transfer.session.PayloadTransferDecision
+import app.morsecode.core.transfer.session.PayloadAuthority
 import app.morsecode.core.transfer.session.SecureRecordType
 import app.morsecode.core.transfer.session.SecureSessionLimits
 import app.morsecode.transport.lan.security.AuthenticatedControlAuthority
@@ -165,6 +168,26 @@ internal class LanOwnedSocket(private val delegate: Socket) : Socket() {
  * worker thread; it must be fast, non-blocking and must not call back into
  * the session synchronously.
  */
+/**
+ * The production [PayloadAuthority]: minted only here, at engine attach, from the materials
+ * of a claimed authenticated channel -- never from a negotiated session alone.
+ *
+ * [attemptId] is the claimed session's own attempt id, so the gate's binding check compares
+ * the token against the session presented at attach: presenting any other session (a stale
+ * one, a peer's, a fabricated one) is refused even with a genuine token in hand. Liveness is
+ * the underlying authority's own verdict, re-read on every gate check.
+ */
+internal class EnginePayloadAuthority(
+    override val attemptId: SessionId,
+    override val expiresAtElapsedMillis: Long,
+    private val live: () -> Boolean,
+) : PayloadAuthority {
+    override fun isLive(nowElapsedMillis: Long): Boolean =
+        nowElapsedMillis >= 0L && nowElapsedMillis < expiresAtElapsedMillis && live()
+
+    override fun toString(): String = "EnginePayloadAuthority(attempt=[redacted], live=${live()})"
+}
+
 internal class LanTransferEngine(
     private val store: TransferSnapshotStore,
     private val partialStore: AppPrivatePartialStore,
@@ -202,6 +225,16 @@ internal class LanTransferEngine(
             if (now < 0L || now >= claimed.expiresAtElapsedMillis) return refused()
             if (claimed.recordLayer.sessionId != keys.sessionId ||
                 keys.expiryElapsedMillis != claimed.expiresAtElapsedMillis
+            ) return refused()
+            // The payload gate, consulted with the one token this attach can mint: from the
+            // claimed channel's own materials. A session object alone never suffices.
+            val authorityToken = EnginePayloadAuthority(
+                attemptId = claimed.controlSession.attemptId,
+                expiresAtElapsedMillis = claimed.expiresAtElapsedMillis,
+                live = { !authority.isClosed() },
+            )
+            if (PayloadTransferGate.evaluate(claimed.controlSession, authorityToken, now) !is
+                PayloadTransferDecision.Authorized
             ) return refused()
             val payloadLayer = keys.claimRecordLayer() ?: return refused()
             val channel = LanMultiplexedRecordChannel(
@@ -256,6 +289,16 @@ internal class LanTransferEngine(
             if (now < 0L || now >= inputs.expiresAtElapsedMillis) return refused()
             if (inputs.recordLayer.sessionId != keys.sessionId ||
                 keys.expiryElapsedMillis != inputs.expiresAtElapsedMillis
+            ) return refused()
+            // Same gate, same rule: the surrendered materials must present a live authority
+            // bound to the exact session they were installed for.
+            val authorityToken = EnginePayloadAuthority(
+                attemptId = inputs.controlSession.attemptId,
+                expiresAtElapsedMillis = inputs.expiresAtElapsedMillis,
+                live = { inputs.payloadLayer.isOpen() && !keys.isClosed() },
+            )
+            if (PayloadTransferGate.evaluate(inputs.controlSession, authorityToken, now) !is
+                PayloadTransferDecision.Authorized
             ) return refused()
             val channel = LanMultiplexedRecordChannel(
                 socket = ownedSocket, controlLayer = inputs.recordLayer, payloadLayer = inputs.payloadLayer,

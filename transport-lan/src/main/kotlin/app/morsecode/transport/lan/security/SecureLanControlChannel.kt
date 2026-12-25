@@ -5,6 +5,7 @@ import app.morsecode.core.transfer.session.ControlIoOperation
 import app.morsecode.core.transfer.session.ControlIoPhase
 import app.morsecode.core.transfer.session.ControlIoRecordType
 import app.morsecode.core.transfer.session.MonotonicClock
+import app.morsecode.core.transfer.session.NegotiatedSession
 import app.morsecode.core.transfer.session.controlIoRecordTypeOf
 import app.morsecode.core.transfer.session.SecureControlReceiveResult
 import app.morsecode.core.transfer.session.SecureControlSendResult
@@ -299,7 +300,7 @@ internal class SecureLanControlChannel(
      * Returns null when the channel never carried payload material, is closed,
      * or the capability was already claimed or surrendered.
      */
-    internal fun surrenderForTransfer(): SurrenderedTransferInputs? {
+    internal fun surrenderForTransfer(controlSession: NegotiatedSession): SurrenderedTransferInputs? {
         val keys = payloadKeys ?: return null
         val layer = claimPayloadLayer() ?: return null
         if (!closed.compareAndSet(false, true)) {
@@ -313,16 +314,25 @@ internal class SecureLanControlChannel(
             payloadLayer = layer,
             payloadKeys = keys,
             expiresAtElapsedMillis = expiresAtElapsedMillis,
+            controlSession = controlSession,
         )
     }
 
-    /** Everything the transfer engine needs to take over one authenticated session. */
+    /**
+     * Everything the transfer engine needs to take over one authenticated session.
+     *
+     * [controlSession] travels with the materials so the engine can present the exact
+     * negotiated session this channel was installed for to the payload gate; a surrender
+     * without one is refused at attach rather than waved through on the strength of the
+     * socket alone.
+     */
     internal class SurrenderedTransferInputs(
         val socket: Socket,
         val recordLayer: SecureRecordLayer,
         val payloadLayer: LanPayloadRecordLayer,
         val payloadKeys: LanPayloadKeySchedule,
         val expiresAtElapsedMillis: Long,
+        val controlSession: NegotiatedSession,
     )
 
     private fun releasePayloadKeys() {

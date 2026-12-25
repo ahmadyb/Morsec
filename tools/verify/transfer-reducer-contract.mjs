@@ -43,12 +43,12 @@ const runtimeSources = new Set([paths.runtime, paths.runtimePorts]);
 const pinned = {
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
-  readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
-  gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
+  readiness: '26dce7bff31d3b28f9c8e321744818ebb55893786448adc9f761e3a854593a23',
+  gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
-  production: 'd47f8858557b5e8ec21da4366e3117774c14ba6723c16603aa55866f9490c12c',
+  production: 'dd9eda7442aef7189889383918a44865614206fae76ba17ba80e0cbf3dbf5b5b',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([
@@ -424,8 +424,10 @@ function inertRuntimeProtocol(files) {
 function gates(files) {
   const readiness = text(files, paths.readiness), gate = text(files, paths.gate);
   return sha(files.get(paths.readiness) ?? '') === pinned.readiness && sha(files.get(paths.gate) ?? '') === pinned.gate &&
-    /CURRENT_MILESTONE:\s*Int\s*=\s*2\b/.test(readiness) && /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(readiness) &&
-    /return\s+PayloadTransferDecision\.Refused\(SessionFailure\(SessionFailureCode\.SECURE_SESSION_REQUIRED\)\)/.test(gate);
+    /CURRENT_MILESTONE:\s*Int\s*=\s*8\b/.test(readiness) && /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(readiness) &&
+    gate.includes('authority.attemptId != session.attemptId') &&
+    gate.includes('authority.isLive(nowElapsedMillis)') &&
+    (gate.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1;
 }
 function schemas(files) {
   return sha(files.get(paths.schema1) ?? '') === pinned.schema1 && sha(files.get(paths.schema2) ?? '') === pinned.schema2;
@@ -473,7 +475,7 @@ const rules = [
   ['only the isolated runtime is introduced, with no production wiring or raw storage', inertProduction],
   ['runtime effects fail-stop, reconcile uncertainty, and CAS against the durable row', inertRuntimeOrdering],
   ['runtime enforces direction, metadata, typed reads, checkpoint and completion barriers', inertRuntimeProtocol],
-  ['payload gate and milestone remain unchanged and closed', gates],
+  ['payload gate and milestone are exactly the authorised Phase 2 state', gates],
   ['Room v1 and v2 are byte-identical', schemas],
   ['CI runs verifier mutations and requires JVM and API-23 test evidence', ciIntegration],
 ];
@@ -578,8 +580,8 @@ function runSelfTests() {
     ['production transport wiring', inertProduction, () => mutate(source, 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/LanPeerDiscoveryProvider.kt', 'package app.morsecode.transport.lan', 'package app.morsecode.transport.lan\nimport app.morsecode.core.transfer.reducer.TransferReducer')],
     ['new reducer caller in editable production source', inertProduction, () => mutate(source, paths.effects, 'public sealed interface TransferEffect {', 'fun start() = TransferReducer.enqueue(x)\npublic sealed interface TransferEffect {')],
     ['changed destination adapter logic', inertProduction, () => mutate(source, 'core-storage/src/main/kotlin/app/morsecode/core/storage/transfer/DestinationSession.kt', 'private var confirmed: Long = initialConfirmedBytes', 'private var confirmed: Long = 0L')],
-    ['milestone gate opened', gates, () => mutate(source, paths.readiness, 'CURRENT_MILESTONE: Int = 2', 'CURRENT_MILESTONE: Int = 5')],
-    ['payload gate bypassed', gates, () => mutate(source, paths.gate, 'return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))', 'return PayloadTransferDecision.Allowed')],
+    ['milestone gate opened', gates, () => mutate(source, paths.readiness, 'CURRENT_MILESTONE: Int = 8', 'CURRENT_MILESTONE: Int = 2')],
+    ['payload gate bypassed', gates, () => mutate(source, paths.gate, 'authority.attemptId != session.attemptId', 'true')],
     ['Room v1 changed', schemas, () => mutate(source, paths.schema1, '"version": 1', '"version": 9')],
     ['Room v2 changed', schemas, () => mutate(source, paths.schema2, '"version": 2', '"version": 9')],
     ['CI stops running reducer verifier mutations', ciIntegration, () => mutate(source, paths.workflow, 'elif [ "$script" = tools/verify/transfer-reducer-contract.mjs ]; then', 'elif [ "$script" = tools/verify/other.mjs ]; then')],

@@ -179,6 +179,54 @@ public class SessionHandshakeCodecTest {
         )
     }
 
+    @Test
+    public fun payloadGateAuthorizesOnlyABoundLiveUnexpiredAuthority() {
+        val hello = SessionHello(attemptId, local.peerInstanceId, remote.peerInstanceId, local)
+        val accepted = SessionHandshakeNegotiator.accept(remote, hello) as SessionHandshakeDecision.Accepted
+        val session = accepted.session
+
+        fun authority(
+            attempt: SessionId = session.attemptId,
+            expiresAt: Long = 10_000L,
+            live: Boolean = true,
+        ): PayloadAuthority = object : PayloadAuthority {
+            override val attemptId: SessionId = attempt
+            override val expiresAtElapsedMillis: Long = expiresAt
+            override fun isLive(nowElapsedMillis: Long): Boolean = live
+        }
+
+        // Bound, live, unexpired: the one presentation that authorizes.
+        val authorized = PayloadTransferGate.evaluate(session, authority(), nowElapsedMillis = 5_000L)
+        assertTrue(authorized is PayloadTransferDecision.Authorized)
+        assertEquals(session, (authorized as PayloadTransferDecision.Authorized).session)
+
+        // Another attempt's authority never transfers, live or not.
+        val foreign = PayloadTransferGate.evaluate(
+            session, authority(attempt = SessionId("a-foreign-attempt")), nowElapsedMillis = 5_000L,
+        )
+        assertTrue(foreign is PayloadTransferDecision.Refused)
+        assertEquals(
+            SessionFailureCode.SECURE_SESSION_REQUIRED,
+            (foreign as PayloadTransferDecision.Refused).failure.code,
+        )
+
+        // Expired (at or past the boundary) and dead authorities refuse distinctly and safely.
+        val expired = PayloadTransferGate.evaluate(session, authority(expiresAt = 5_000L), nowElapsedMillis = 5_000L)
+        assertTrue(expired is PayloadTransferDecision.Refused)
+        assertEquals(
+            SessionFailureCode.SECURE_SESSION_LIMIT_REACHED,
+            (expired as PayloadTransferDecision.Refused).failure.code,
+        )
+        val dead = PayloadTransferGate.evaluate(session, authority(live = false), nowElapsedMillis = 5_000L)
+        assertTrue(dead is PayloadTransferDecision.Refused)
+        assertEquals(
+            SessionFailureCode.SECURE_SESSION_REQUIRED,
+            (dead as PayloadTransferDecision.Refused).failure.code,
+        )
+        val negativeNow = PayloadTransferGate.evaluate(session, authority(), nowElapsedMillis = -1L)
+        assertTrue(negativeNow is PayloadTransferDecision.Refused)
+    }
+
     private fun assertInvalid(result: SessionHandshakeDecodeResult) {
         assertTrue(result is SessionHandshakeDecodeResult.Invalid)
     }

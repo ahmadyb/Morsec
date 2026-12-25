@@ -37,7 +37,7 @@
  *   Experimental, project-defined, not independently cryptographically reviewed. The owner waived
  *   external review for this personal experimental app on 2026-10-19; that waiver permits
  *   implementation and establishes no security. The authenticated control authority is control-only:
- *   the payload gate still refuses every session unconditionally.
+ *   payload transfer is authorised only by presenting this authority at engine attach.
  */
 
 package app.morsecode.transport.lan.security

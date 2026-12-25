@@ -1503,7 +1503,7 @@ public class LanPeerDiscoveryProvider(
             override fun surrenderTransferInputs(): SecureLanControlChannel.SurrenderedTransferInputs? {
                 if (closedSession.get() || transferSurrendered) return null
                 val channel = secureControlChannel ?: return null
-                val inputs = channel.surrenderForTransfer() ?: return null
+                val inputs = channel.surrenderForTransfer(negotiatedValue) ?: return null
                 transferSurrendered = true
                 secureControlChannel = null
                 secureExpiresAtElapsedMillis = null

@@ -29,6 +29,7 @@ import app.morsecode.core.transfer.session.SessionPeerProfile
 import app.morsecode.core.transfer.session.SessionSecurityState
 import app.morsecode.transport.lan.payload.LanPayloadExporterLabels
 import app.morsecode.transport.lan.payload.LanPayloadKeySchedule
+import app.morsecode.transport.lan.payload.EnginePayloadAuthority
 import app.morsecode.transport.lan.security.jpake.ModpJpakeSession
 import java.io.Closeable
 import java.lang.reflect.Constructor
@@ -212,7 +213,8 @@ internal class AuthenticatedControlAuthorityTest {
         val fixture = fixture()
         val authority = requireNotNull(issue(fixture))
         assertNotNull(authority.claim())
-        // Authenticated control does not move the payload gate: it still refuses unconditionally.
+        // Authenticated control alone does not move the payload gate: the negotiated session,
+        // presented without its authority token, is refused exactly as before.
         assertTrue(
             PayloadTransferGate.evaluate(fixture.controlSession) is PayloadTransferDecision.Refused,
         )
@@ -222,6 +224,37 @@ internal class AuthenticatedControlAuthorityTest {
         )
         assertFalse(
             SessionFeature.FILE_PAYLOAD in fixture.controlSession.capabilities.features,
+        )
+    }
+
+    @Test
+    fun theGateAuthorizesOnlyWithAHonestLiveAuthorityToken() {
+        val fixture = fixture()
+        val authority = requireNotNull(issue(fixture))
+        // The engine mints its token exactly like this at attach: from the claimed channel's
+        // own attempt, expiry and liveness. Presented with the session it was issued for, the
+        // gate authorizes.
+        fun token() = EnginePayloadAuthority(
+            attemptId = fixture.controlSession.attemptId,
+            expiresAtElapsedMillis = authority.expiryElapsedMillis,
+            live = { !authority.isClosed() },
+        )
+        val now = NOW
+        assertTrue(
+            PayloadTransferGate.evaluate(fixture.controlSession, token(), now) is
+                PayloadTransferDecision.Authorized,
+        )
+        // Expiry is the authority's own: at the boundary the same token refuses.
+        assertTrue(
+            PayloadTransferGate.evaluate(
+                fixture.controlSession, token(), authority.expiryElapsedMillis,
+            ) is PayloadTransferDecision.Refused,
+        )
+        // And once the authority closes, its token stops being live evidence.
+        authority.close()
+        assertTrue(
+            PayloadTransferGate.evaluate(fixture.controlSession, token(), now) is
+                PayloadTransferDecision.Refused,
         )
     }
 

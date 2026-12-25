@@ -37,9 +37,9 @@ const PIN = {
   // Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) and the
   // production transfer engine that now calls it. All production source/build
   // files remain fingerprinted; the pin is reviewed at each checkpoint.
-  production: '25742f3c7b8d4d7ccb79b71568fa857b1f6340e550f70dd12b516bc2bfeca2da',
-  gate: '5757bdd3fca9732a03102577bcdbd040f2360d92f1ecedaeee257d1525cf0ea8',
-  readiness: '1c4eff9bdc0c77a4a7f51367d6fd4934bffe40f9d40386201350e83bac87c142',
+  production: '14db5d0e1b736d46aa7d6f4ab0c5eccdbd0b24df838bffe25c0648f5160b8de9',
+  gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
+  readiness: '26dce7bff31d3b28f9c8e321744818ebb55893786448adc9f761e3a854593a23',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
 };
@@ -111,9 +111,12 @@ function unchangedAndInert(files) {
 }
 function closedGateAndSchemas(files) {
   const schemas = [...files.keys()].filter(path => path.startsWith('core-data/schemas/app.morsecode.core.data.db.MorseDatabase/')).sort();
+  const gate = text(files, P.gate);
   return sha(files.get(P.gate) ?? '') === PIN.gate && sha(files.get(P.readiness) ?? '') === PIN.readiness &&
-    text(files, P.readiness).includes('CURRENT_MILESTONE: Int = 2') &&
-    text(files, P.gate).includes('return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))') &&
+    text(files, P.readiness).includes('CURRENT_MILESTONE: Int = 8') &&
+    gate.includes('authority.attemptId != session.attemptId') &&
+    gate.includes('authority.isLive(nowElapsedMillis)') &&
+    (gate.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1 &&
     schemas.join('\n') === [P.schema1, P.schema2].join('\n') &&
     sha(files.get(P.schema1) ?? '') === PIN.schema1 && sha(files.get(P.schema2) ?? '') === PIN.schema2;
 }
@@ -160,7 +163,7 @@ const rules = [
   ['one private, non-granting test provider with a unique authority', privateTestManifest],
   ['provider, controls, test reader and approval fixtures are isolated from production', providerAndFaultIsolation],
   ['reviewed production fingerprint holds; runtime has no multiplexer and only engine callers', unchangedAndInert],
-  ['payload gate/readiness and exactly Room v1/v2 remain unchanged', closedGateAndSchemas],
+  ['payload gate/readiness are exactly the authorised Phase 2 state; exactly Room v1/v2', closedGateAndSchemas],
   ['real API-23 framework, descriptor, Room and reopened-file tests are present', frameworkEvidenceSources],
   ['CI runs APK boundary fixtures, all three device tasks and per-method evidence', deviceCi],
 ];
@@ -184,8 +187,8 @@ function selfTest(files) {
     ['runtime references a real LAN multiplexer', unchangedAndInert, () => mutate(files, P.runtime, 'package app.morsecode.core.transfer.runtime', 'package app.morsecode.core.transfer.runtime\nimport app.morsecode.transport.lan.security.LanMultiplexedRecordChannel')],
     ['production source set imports androidTest', unchangedAndInert, () => mutate(files, 'core-storage/build.gradle.kts', 'android {', 'android { sourceSets.getByName("main").java.srcDir("src/androidTest/kotlin")')],
     ['production constructs runtime', unchangedAndInert, () => add(files, 'app/src/main/kotlin/Injected.kt', 'fun x() = SingleFileRuntime()')],
-    ['readiness changed', closedGateAndSchemas, () => mutate(files, P.readiness, 'CURRENT_MILESTONE: Int = 2', 'CURRENT_MILESTONE: Int = 5')],
-    ['payload gate bypassed', closedGateAndSchemas, () => mutate(files, P.gate, 'return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))', 'return PayloadTransferDecision.Allowed')],
+    ['readiness changed', closedGateAndSchemas, () => mutate(files, P.readiness, 'CURRENT_MILESTONE: Int = 8', 'CURRENT_MILESTONE: Int = 2')],
+    ['payload gate bypassed', closedGateAndSchemas, () => mutate(files, P.gate, 'authority.attemptId != session.attemptId', 'true')],
     ['Room v1 changed', closedGateAndSchemas, () => mutate(files, P.schema1, '"version": 1', '"version": 9')],
     ['Room v2 changed', closedGateAndSchemas, () => mutate(files, P.schema2, '"version": 2', '"version": 9')],
     ['Room v3 export added', closedGateAndSchemas, () => add(files, 'core-data/schemas/app.morsecode.core.data.db.MorseDatabase/3.json', '{}')],

@@ -40,9 +40,10 @@ import app.morsecode.core.transfer.session.SecureSessionLimits
  *   lost its place cannot find it again.
  *
  * STATUS
- *   Dormant. No production caller constructs this type, no payload byte is written to any socket,
- *   and the payload gate still refuses every session. Experimental, project-defined, not
- *   independently cryptographically reviewed; see doc/security/owner-risk-waiver-2026-10-19.md.
+ *   Live, behind authorisation. The transfer engine's multiplexer is the only production
+ *   caller, and a layer is claimed only after the attach gate has authorised the exact
+ *   session it was derived for. Experimental, project-defined, not independently
+ *   cryptographically reviewed; see doc/security/owner-risk-waiver-2026-10-19.md.
  */
 
 /** Why the payload record layer refused an operation. */

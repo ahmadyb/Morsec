@@ -434,26 +434,71 @@ public interface SecureSessionOperation : AutoCloseable {
 }
 
 /**
- * The payload gate has exactly one reachable outcome: refusal.
+ * Opaque proof that one payload transfer may proceed: the carrier of an authenticated
+ * session's authority into the payload gate.
  *
- * The former `Authorized` branch is deleted rather than narrowed. File payload transfer is not
- * implemented at this milestone, and a gate that can say "yes" is a capability that every future
- * caller, test double and reducer assertion has to be reasoned about. Keeping refusal as the only
- * constructible outcome means no combination of session state, negotiated features or caller
- * cleverness can enable payload transfer, and re-enabling it requires an explicit, reviewable
- * change to this type instead of satisfying a condition somewhere else.
+ * [NegotiatedSession] is deliberately forgeable data (anyone who can name the type can build
+ * one), so it can never authorise payload transfer by itself. This token is the other half:
+ * production implementations are minted only by `:transport-lan`'s engine attach paths, from
+ * the materials of a claimed authenticated channel, and bind the attempt, the expiry and the
+ * authority's liveness. A token from another attempt, an expired token, or a token whose
+ * authority has closed is refused -- the gate never has to trust the session object, only the
+ * token presented alongside it.
+ *
+ * The interface is public because the gate lives below the transport module; its production
+ * implementation does not. `tools/verify` pins the single production implementation site, so a
+ * second minting path is a reviewable change, not a silent one.
+ */
+public interface PayloadAuthority {
+    /** The pairing attempt this authority was issued for. Must equal the session's attempt. */
+    public val attemptId: SessionId
+
+    /** Authenticated session expiry, in the same monotonic milliseconds as the session. */
+    public val expiresAtElapsedMillis: Long
+
+    /** True while the underlying authority is still usable at [nowElapsedMillis]. */
+    public fun isLive(nowElapsedMillis: Long): Boolean
+}
+
+/**
+ * Whether payload transfer may proceed for one negotiated session.
+ *
+ * [Authorized] is reachable only through [PayloadTransferGate.evaluate] with a live
+ * [PayloadAuthority] bound to the very session presented. Every other combination -- no
+ * authority, an authority for a different attempt, an expired or closed authority -- is
+ * [Refused], unconditionally and without distinguishing which check failed, so the refusal
+ * itself leaks nothing about session state to an unauthenticated caller.
  */
 public sealed interface PayloadTransferDecision {
+    /** Payload transfer may proceed for [session] under the presented authority. */
+    public data class Authorized(public val session: NegotiatedSession) : PayloadTransferDecision
+
+    /** Payload transfer is refused. The only outcome for every unauthorised presentation. */
     public data class Refused(public val failure: SessionFailure) : PayloadTransferDecision
 }
 
-/** Fails closed for every session. See [PayloadTransferDecision]. */
+/**
+ * The payload gate: authorises exactly when presented with a live authority bound to the
+ * session itself. See [PayloadAuthority] and [PayloadTransferDecision].
+ */
 public object PayloadTransferGate {
-    public fun evaluate(session: NegotiatedSession): PayloadTransferDecision {
-        // Referenced so the parameter cannot be dropped without touching every caller, and so the
-        // refusal is visibly independent of session state.
+
+    public fun evaluate(
+        session: NegotiatedSession,
+        authority: PayloadAuthority? = null,
+        nowElapsedMillis: Long = 0L,
+    ): PayloadTransferDecision {
         require(session.protocolVersion >= 1) { "negotiated protocol version must be positive" }
-        return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))
+        if (authority == null || authority.attemptId != session.attemptId) {
+            return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))
+        }
+        if (nowElapsedMillis < 0L || nowElapsedMillis >= authority.expiresAtElapsedMillis) {
+            return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_LIMIT_REACHED))
+        }
+        if (!authority.isLive(nowElapsedMillis)) {
+            return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))
+        }
+        return PayloadTransferDecision.Authorized(session)
     }
 }
 

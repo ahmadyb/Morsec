@@ -17,7 +17,7 @@
  *   3. None of those files may persist the code or the key material, log it, reach for Room, or
  *      open a payload path.
  *   4. The androidTest feasibility harness still exists and still cannot be selected by production.
- *   5. Milestone 2, the transfer-engine gate, the payload refusal and the manifest are unchanged.
+ *   5. Milestone 8, the opaque-authority payload gate and the manifest are exactly as authorised.
  *   6. The payload record framing (MPL1) exists only inside the two files below, imports nothing
  *      from the rest of the module, derives no key, opens no socket and is named by no production
  *      caller. Its five pinned limits are checked on both sides -- the Kotlin constants and the
@@ -474,26 +474,41 @@ function docRowStates(docText, name, formattedValue) {
 }
 
 /**
- * The payload gate has exactly one outcome and no authorising branch.
+ * The payload gate authorises exactly one presentation: a live authority bound to the session.
  *
- * `Refused` must still be what the body returns, and no `PayloadTransferDecision.Authorized` may
- * exist anywhere in the file, so re-opening the gate is a visible edit to this predicate's subject
- * rather than something a caller can arrange by satisfying a condition somewhere else.
+ * The decision type must declare both outcomes, and the gate body must refuse when the
+ * authority is absent, when its attempt does not bind to the session, when it has expired and
+ * when it is no longer live -- with exactly one `Authorized` return behind all four. A gate
+ * that refuses everything (the dormant era), authorises on any subset of the checks, or has a
+ * second authorising return all fail here, so widening the gate is a visible edit to this
+ * predicate's subject rather than something a caller can arrange elsewhere.
  */
-function payloadGateRefusesOnly(contractsText) {
+function payloadGateRequiresAuthority(contractsText) {
   const gate = contractsText.match(/object PayloadTransferGate\s*\{[\s\S]*?\n\}/);
   if (gate === null) return false;
   const code = kotlinWithoutComments(gate[0]);
-  if (/PayloadTransferDecision\.Authorized/.test(kotlinWithoutComments(contractsText))) return false;
-  if (/\b(?:if|when|else)\b/.test(code) || (code.match(/\breturn\b/g) ?? []).length !== 1) return false;
-  return /return PayloadTransferDecision\.Refused\(\s*SessionFailure\(\s*SessionFailureCode\.SECURE_SESSION_REQUIRED/.test(code);
+  const decision = contractsText.match(/sealed interface PayloadTransferDecision\s*\{[^}]*\}/s)?.[0] ?? '';
+  if (!/data class Authorized\b/.test(decision) || !/data class Refused\b/.test(decision)) return false;
+  if (!/authority\s*==\s*null/.test(code)) return false;
+  if (!/attemptId\s*!=\s*session\.attemptId/.test(code)) return false;
+  if (!/nowElapsedMillis\s*>=\s*authority\.expiresAtElapsedMillis/.test(code)) return false;
+  if (!/authority\.isLive\(nowElapsedMillis\)/.test(code)) return false;
+  if (!/SECURE_SESSION_REQUIRED/.test(code) || !/SECURE_SESSION_LIMIT_REACHED/.test(code)) return false;
+  if ((code.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length !== 1) return false;
+  return (code.match(/PayloadTransferDecision\.Refused\(/g) ?? []).length >= 3;
 }
 
-/** Pin the milestone, the engine's delivery milestone and the actual readiness comparison. */
+/**
+ * Pin the milestone: the LAN MVP milestone (8) with engine, transport and background live, and
+ * Nearby still ahead of it (10) so its UI stays honestly gated, plus the readiness comparison.
+ */
 function milestonePinsHold(featureReadiness) {
   const code = kotlinWithoutComments(featureReadiness);
-  return /CURRENT_MILESTONE\s*:\s*Int\s*=\s*2\b/.test(code) &&
+  return /CURRENT_MILESTONE\s*:\s*Int\s*=\s*8\b/.test(code) &&
     /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(code) &&
+    /LAN_TRANSPORT\("lan_transport",\s*6\)/.test(code) &&
+    /BACKGROUND_SERVICE\("background_service",\s*8\)/.test(code) &&
+    /NEARBY_TRANSPORT\("nearby_transport",\s*10\)/.test(code) &&
     /fun\s+isAvailable\s*\(\s*area\s*:\s*FeatureArea\s*\)\s*:\s*Boolean\s*=\s*area\.deliveredInMilestone\s*<=\s*CURRENT_MILESTONE[ \t]*$/m.test(code);
 }
 
@@ -1242,33 +1257,50 @@ function selfTest() {
   check('self-test: a missing documented row is caught',
     !docRowStates('| `OTHER` | 34 | x |', 'PAYLOAD_RECORD_HEADER_BYTES', '34'));
 
-  const refusingGate = 'object PayloadTransferGate {\n' +
-    '    return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))\n' +
+  const compliantGate = 'public sealed interface PayloadTransferDecision {\n' +
+    '    public data class Authorized(public val session: NegotiatedSession) : PayloadTransferDecision\n' +
+    '    public data class Refused(public val failure: SessionFailure) : PayloadTransferDecision\n' +
+    '}\n' +
+    'object PayloadTransferGate {\n' +
+    '    public fun evaluate(session: NegotiatedSession, authority: PayloadAuthority?, nowElapsedMillis: Long): PayloadTransferDecision {\n' +
+    '        if (authority == null || authority.attemptId != session.attemptId) return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))\n' +
+    '        if (nowElapsedMillis >= authority.expiresAtElapsedMillis) return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_LIMIT_REACHED))\n' +
+    '        if (!authority.isLive(nowElapsedMillis)) return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))\n' +
+    '        return PayloadTransferDecision.Authorized(session)\n' +
+    '    }\n' +
     '}\n';
-  check('self-test: a gate with one refusing outcome passes', payloadGateRefusesOnly(refusingGate));
-  check('self-test: a gate with an authorising branch is caught',
-    !payloadGateRefusesOnly(refusingGate + 'PayloadTransferDecision.Authorized(failure)\n'));
-  check('self-test: a gate that returns a different failure is caught',
-    !payloadGateRefusesOnly(
+  check('self-test: a gate requiring a bound live authority passes', payloadGateRequiresAuthority(compliantGate));
+  check('self-test: the dormant refusing-only gate is caught',
+    !payloadGateRequiresAuthority(
       'object PayloadTransferGate {\n' +
-      '    return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.OTHER))\n' +
-      '}\n',
-    ));
+      '    return PayloadTransferDecision.Refused(SessionFailure(SessionFailureCode.SECURE_SESSION_REQUIRED))\n' +
+      '}\n'));
+  check('self-test: a gate without the attempt binding is caught',
+    !payloadGateRequiresAuthority(compliantGate.replace('authority.attemptId != session.attemptId', 'true')));
+  check('self-test: a gate without the liveness check is caught',
+    !payloadGateRequiresAuthority(compliantGate.replace('authority.isLive(nowElapsedMillis)', 'true')));
+  check('self-test: a gate with a second authorising return is caught',
+    !payloadGateRequiresAuthority(compliantGate.replace(
+      'return PayloadTransferDecision.Authorized(session)',
+      'return PayloadTransferDecision.Authorized(session) || PayloadTransferDecision.Authorized(session)')));
 
   const readinessFixture = 'public object FeatureReadiness {\n' +
-    '    public const val CURRENT_MILESTONE: Int = 2\n' +
+    '    public const val CURRENT_MILESTONE: Int = 8\n' +
     '    TRANSFER_ENGINE("transfer_engine", 5),\n' +
+    '    LAN_TRANSPORT("lan_transport", 6),\n' +
+    '    BACKGROUND_SERVICE("background_service", 8),\n' +
+    '    NEARBY_TRANSPORT("nearby_transport", 10),\n' +
     '    public fun isAvailable(area: FeatureArea): Boolean = area.deliveredInMilestone <= CURRENT_MILESTONE\n' +
     '}\n';
-  check('self-test: milestone 2 and the gated engine pass', milestonePinsHold(readinessFixture));
+  check('self-test: milestone 8 with the LAN areas live passes', milestonePinsHold(readinessFixture));
   check('self-test: a bumped milestone is caught',
-    !milestonePinsHold(readinessFixture.replace('Int = 2', 'Int = 3')));
+    !milestonePinsHold(readinessFixture.replace('Int = 8', 'Int = 9')));
   check('self-test: an enabled transfer engine is caught',
     !milestonePinsHold(readinessFixture.replace('"transfer_engine", 5', '"transfer_engine", 2')));
+  check('self-test: Nearby pulled into the live set is caught',
+    !milestonePinsHold(readinessFixture.replace('"nearby_transport", 10', '"nearby_transport", 8')));
   check('self-test: bypassing the readiness comparison is caught',
     !milestonePinsHold(readinessFixture.replace('area.deliveredInMilestone <= CURRENT_MILESTONE', 'true')));
-  check('self-test: a conditional payload-gate return is caught',
-    !payloadGateRefusesOnly(refusingGate.replace('    return', '    if (condition) return denied\n    return')));
 
   const muxGood = 'matches(prefix, MSR1_MAGIC)\n' +
     'matches(prefix, LanPayloadRecordFormat.magicBytes())\n' +
@@ -1766,15 +1798,13 @@ function verify() {
   check('the shipped manifest is untouched by this work', widened.length === 0,
     widened.join(', '));
 
-  // 6. Milestone and payload gates are untouched by the implementation.
+  // 6. Milestone and payload gates are exactly the authorised Phase 2 state.
   const allProduction = production.map((f) => f.text).join('\n');
-  check('the current milestone is still 2',
-    /CURRENT_MILESTONE[^=\n]*=\s*2\b/.test(allProduction));
-  check('the transfer engine stays gated', /TRANSFER_ENGINE/.test(allProduction));
-  check('the payload gate still refuses unconditionally',
-    /PayloadTransferDecision\.Refused\(\s*SessionFailure\(\s*SessionFailureCode\.SECURE_SESSION_REQUIRED/.test(
-      allProduction,
-    ));
+  check('the current milestone is 8',
+    /CURRENT_MILESTONE[^=\n]*=\s*8\b/.test(allProduction));
+  check('the transfer engine is delivered at milestone 5', /TRANSFER_ENGINE/.test(allProduction));
+  check('the payload gate authorises only a bound, live authority',
+    payloadGateRequiresAuthority(allProduction));
 
   // 6b. Payload state is confined, inert, and not yet claimed by anything.
   //
@@ -2004,8 +2034,8 @@ function verify() {
     'utf8',
   );
   check(
-    'the payload gate still has exactly one, refusing outcome',
-    payloadGateRefusesOnly(contractsText),
+    'the payload gate authorises only a bound, live authority (contracts pin)',
+    payloadGateRequiresAuthority(contractsText),
   );
 
   const readiness = readFileSync(
@@ -2013,7 +2043,7 @@ function verify() {
       'FeatureReadiness.kt'),
     'utf8',
   );
-  check('the milestone and the transfer-engine gate are unmoved', milestonePinsHold(readiness));
+  check('the milestone pins and the transfer-engine gate hold', milestonePinsHold(readiness));
 
   // 6d. The multiplexer is one inert file: the only dispatcher of both magics, the only owner of
   //     the shared stream, and constructed only by the transfer engine.

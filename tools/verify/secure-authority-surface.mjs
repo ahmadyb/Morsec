@@ -67,7 +67,7 @@ check(
   markerHits.join(', '),
 );
 
-// ------------------------------------------------------- 2. payload gate is one-way
+// ------------------------------------------------------- 2. payload gate needs authority
 const contractsPath = join(
   ROOT,
   'core-transfer',
@@ -84,19 +84,24 @@ const contractsPath = join(
 const contracts = existsSync(contractsPath) ? read(contractsPath) : '';
 check('SessionContracts.kt exists', contracts.length > 0, contractsPath);
 check(
-  'PayloadTransferDecision declares only Refused',
-  /sealed interface PayloadTransferDecision\s*\{[^}]*\}/s.test(contracts) &&
-    !/Authorized/.test(contracts.match(/sealed interface PayloadTransferDecision\s*\{[^}]*\}/s)?.[0] ?? ''),
+  'PayloadTransferDecision declares Authorized and Refused, nothing else',
+  /data class Authorized\b/.test(contracts.match(/sealed interface PayloadTransferDecision\s*\{[^}]*\}/s)?.[0] ?? '') &&
+    /data class Refused\b/.test(contracts.match(/sealed interface PayloadTransferDecision\s*\{[^}]*\}/s)?.[0] ?? ''),
 );
-// The body legitimately contains braces (a `require` lambda), so this matches up to the
-// single return rather than to the first closing brace.
+// The gate body legitimately contains branches now; what matters is that every refusal precedes
+// the single authorisation and that all four authority checks stand between the caller and it.
+const gateBody = contracts.match(/object PayloadTransferGate\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
 check(
-  'PayloadTransferGate.evaluate always returns Refused',
-  /public fun evaluate\(session: NegotiatedSession\): PayloadTransferDecision \{[\s\S]*?return PayloadTransferDecision\.Refused\(/.test(contracts),
+  'PayloadTransferGate.evaluate refuses null, unbound, expired and dead authorities',
+  /authority\s*==\s*null/.test(gateBody) &&
+    /attemptId\s*!=\s*session\.attemptId/.test(gateBody) &&
+    /nowElapsedMillis\s*>=\s*authority\.expiresAtElapsedMillis/.test(gateBody) &&
+    /authority\.isLive\(nowElapsedMillis\)/.test(gateBody),
 );
 check(
-  'no authorization outcome is constructible anywhere in SessionContracts.kt',
-  !/Authorized\(/.test(contracts),
+  'exactly one authorization outcome is constructible, inside the gate',
+  (contracts.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1 &&
+    gateBody.includes('PayloadTransferDecision.Authorized('),
 );
 
 // --------------------------------------------- 3. Authenticated carries no payload
