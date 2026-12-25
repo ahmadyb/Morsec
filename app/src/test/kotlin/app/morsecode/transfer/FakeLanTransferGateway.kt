@@ -233,8 +233,15 @@ public class FakeLanTransferGateway(
 
     override fun disconnect() {
         disconnects += 1
+        // Ending the session cancels what was moving, queued, held or verifying; a delivery
+        // that already failed retryable stays failed -- it resumes from the store on the
+        // next pairing, exactly as the engine leaves it.
         mutateAll { snapshot ->
-            if (snapshot.state.isTerminal) snapshot else snapshot.copy(state = CoreTransferState.CANCELLED)
+            if (snapshot.state.isTerminal || snapshot.state == CoreTransferState.FAILED_RETRYABLE) {
+                snapshot
+            } else {
+                snapshot.copy(state = CoreTransferState.CANCELLED)
+            }
         }
         _connection.value = LanTransferCoordinator.ConnectionState.Idle
     }
