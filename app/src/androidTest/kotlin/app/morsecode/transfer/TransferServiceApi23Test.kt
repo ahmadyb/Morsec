@@ -33,7 +33,7 @@ public class TransferServiceApi23Test {
     }
 
     @Test
-    public fun `the transfer service is declared for the platform`() {
+    public fun theTransferServiceIsDeclaredForThePlatform() {
         val info = context.packageManager.getServiceInfo(
             ComponentName(context, TransferService::class.java),
             0,
@@ -43,7 +43,7 @@ public class TransferServiceApi23Test {
     }
 
     @Test
-    public fun `the transfer service answers no implicit intent`() {
+    public fun theTransferServiceAnswersNoImplicitIntent() {
         val resolved = context.packageManager.queryIntentServices(
             Intent(context, TransferService::class.java),
             0,
@@ -55,7 +55,7 @@ public class TransferServiceApi23Test {
     }
 
     @Test
-    public fun `starting the service brings it up and it stops itself with no session`() {
+    public fun startingTheServiceBringsItUpAndItStopsItselfWithNoSession() {
         context.startService(Intent(context, TransferService::class.java))
         awaitServiceRunning(running = true)
         // No session is connected, so the service's own connection watch stops it: a
@@ -64,7 +64,7 @@ public class TransferServiceApi23Test {
     }
 
     @Test
-    public fun `stopping the service directly takes it down`() {
+    public fun stoppingTheServiceDirectlyTakesItDown() {
         context.startService(Intent(context, TransferService::class.java))
         awaitServiceRunning(running = true)
         assertTrue(context.stopService(Intent(context, TransferService::class.java)))
