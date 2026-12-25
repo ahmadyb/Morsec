@@ -28,13 +28,11 @@ import app.morsecode.core.design.component.SectionHeader
 import app.morsecode.core.design.icon.MorseIcons
 import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
-import app.morsecode.core.model.FeatureArea
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.ui.common.MorseActionBar
 import app.morsecode.ui.common.MorseActionBarItem
 import app.morsecode.ui.common.MorseActionBarTone
 import app.morsecode.ui.common.MorseTabScaffold
-import app.morsecode.ui.common.rememberFeatureGate
 
 /**
  * The duplex transfer screens (master prompt §5 "Transfers").
@@ -55,26 +53,46 @@ import app.morsecode.ui.common.rememberFeatureGate
  *   carries a single Clear completed action, and it reaches its own direction only.
  * - Ending a session is a question first: the dialog says how many files are unfinished and
  *   what happens to them, and dismissing it changes nothing.
- * - Nothing advances on a clock. The rows are [TransferFixtures] until the engine lands in
- *   milestone 5, and the controls here move only state the user moved themselves. Add files
- *   and Background are engine and service work, so they say so through the app's own gate
- *   rather than pretending: there is no socket to open and no foreground service to start.
+ * - The rows are the live engine's snapshots, mapped by the view model: progress moves only
+ *   when bytes move, and speeds are rates measured between successive reports. Add files
+ *   opens the system picker; Background keeps the foreground service up and leaves.
  */
 @Composable
 public fun TransferScreen(
     onBack: () -> Unit,
     onNavigate: (MorseDestination) -> Unit,
     onEnded: () -> Unit,
+    /** Replaces the system picker in tests; production leaves it null and gets the real one. */
+    onAddFilesOverride: (() -> Unit)? = null,
     viewModel: TransferViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val gate = rememberFeatureGate()
 
     // Composed here rather than inside the click lambdas, which must not read resources
     // through LocalContext.
     val clearedDone = stringResource(R.string.transfer_cleared_done)
     val clearedNone = stringResource(R.string.transfer_cleared_none)
+    val addedNone = stringResource(R.string.transfer_added_none)
+    val addedOneFormat = stringResource(R.string.transfer_added_one)
+    val addedManyFormat = stringResource(R.string.transfer_added_many)
+
+    // Add files is a real system picker: documents are staged app-privately and enqueued by
+    // the coordinator; the toast says how many actually entered the session.
+    val addFilesLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addFiles(uris) { count ->
+                val message = when (count) {
+                    0 -> addedNone
+                    1 -> addedOneFormat.format(count)
+                    else -> addedManyFormat.format(count)
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     DuplexTransferScreen(
         state = state,
@@ -96,8 +114,11 @@ public fun TransferScreen(
                 Toast.LENGTH_SHORT,
             ).show()
         },
-        onAddFiles = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
-        onBackground = { gate.run(FeatureArea.BACKGROUND_SERVICE) { } },
+        onAddFiles = onAddFilesOverride ?: { addFilesLauncher.launch(arrayOf("*/*")) },
+        onBackground = {
+            viewModel.background()
+            onBack()
+        },
         onRequestEnd = viewModel::requestEnd,
         onConfirmEnd = {
             viewModel.confirmEnd()

@@ -42,7 +42,7 @@ class BroadcastViewModelsTest {
         assertEquals(3, viewModel.state.value.batchFileCount)
         assertEquals("212 MB", viewModel.state.value.batchBytes)
         assertFalse("two phones are needed and none are chosen", viewModel.state.value.canStart)
-        assertFalse("discovery is not live in this build", viewModel.state.value.discoveryLive)
+        assertTrue("discovery is live in this build", viewModel.state.value.discoveryLive)
     }
 
     @Test

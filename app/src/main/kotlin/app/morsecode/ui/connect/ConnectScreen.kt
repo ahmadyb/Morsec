@@ -17,7 +17,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +33,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Icon
 import android.widget.Toast
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morsecode.R
@@ -50,6 +59,7 @@ import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
 import app.morsecode.core.model.FeatureArea
 import app.morsecode.core.model.RecentDevice
+import app.morsecode.transfer.LanTransferCoordinator.ConnectionState
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.ui.common.MorseTabScaffold
 import app.morsecode.ui.common.rememberFeatureGate
@@ -90,10 +100,39 @@ public fun ConnectScreen(
     viewModel: ConnectViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val connection by viewModel.connection.collectAsStateWithLifecycle()
     val colors = MorseTheme.colors
     val metrics = MorseTheme.metrics
     val gate = rememberFeatureGate()
     val context = LocalContext.current
+
+    // A pairing that completes takes the user to the session it just opened. Guarded by peer
+    // name so returning to Connect later (still connected) does not bounce them back in.
+    var navigatedForPeer by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(connection) {
+        val connected = connection as? ConnectionState.Connected
+        if (connected != null && navigatedForPeer != connected.peerName) {
+            navigatedForPeer = connected.peerName
+            onOpenTransfer(TransferLayout.SENDING_FIRST)
+        } else if (connected == null) {
+            navigatedForPeer = null
+        }
+    }
+
+    // Transfer progress notifications are asked for at the moment they become relevant:
+    // the first connection attempt, never at launch.
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    val connectToPeer: (String) -> Unit = { peerId ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        viewModel.connect(peerId)
+    }
 
     MorseTabScaffold(selected = MorseDestination.CONNECT, onNavigate = onNavigate) {
         MorseScreenHeader(
@@ -184,6 +223,68 @@ public fun ConnectScreen(
                 }
             }
 
+            when (val conn = connection) {
+                is ConnectionState.Connecting -> item(key = "status") {
+                    Text(
+                        text = stringResource(R.string.connect_status_connecting, conn.peerName),
+                        style = MorseTextStyles.muted,
+                        color = colors.textSecondary,
+                    )
+                }
+
+                is ConnectionState.Pairing -> item(key = "status") {
+                    Text(
+                        text = stringResource(R.string.connect_status_pairing, conn.peerName),
+                        style = MorseTextStyles.muted,
+                        color = colors.textSecondary,
+                    )
+                }
+
+                is ConnectionState.Failed -> item(key = "status") {
+                    Text(
+                        text = stringResource(R.string.connect_status_failed, conn.reason),
+                        style = MorseTextStyles.muted,
+                        color = colors.textSecondary,
+                    )
+                }
+
+                else -> Unit
+            }
+
+            item(key = "peers-header") {
+                SectionHeader(text = stringResource(R.string.connect_peers_header))
+            }
+
+            if (state.peers.isEmpty()) {
+                item(key = "peers-empty") {
+                    MorseEmptyState(
+                        title = stringResource(R.string.connect_no_peers_title),
+                        message = stringResource(R.string.connect_no_peers),
+                        iconRes = MorseIcons.radar,
+                    )
+                }
+            } else {
+                items(state.peers, key = { "peer-" + it.peerId }) { peer ->
+                    MorseListRow(
+                        title = peer.displayName,
+                        meta = peer.detail,
+                        onClick = { connectToPeer(peer.peerId) },
+                        leading = {
+                            PeerAvatar(
+                                letter = peer.letter,
+                                colorSeed = peer.colorSeed,
+                            )
+                        },
+                        trailing = {
+                            MorseChip(
+                                text = peer.transport.badge,
+                                style = ChipStyle.OUTLINE,
+                            )
+                        },
+                    )
+                }
+            }
+
             item(key = "webshare") {
                 MorseCard(onClick = { gate.run(FeatureArea.WEBSHARE_SERVER) { } }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -251,7 +352,7 @@ public fun ConnectScreen(
                     RecentDeviceRow(
                         device = device,
                         subtitle = recentSubtitle(device, viewModel),
-                        onClick = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
+                        onClick = { onOpenTransfer(TransferLayout.SENDING_FIRST) },
                         onForget = { viewModel.forgetDevice(device.peerId) },
                     )
                 }

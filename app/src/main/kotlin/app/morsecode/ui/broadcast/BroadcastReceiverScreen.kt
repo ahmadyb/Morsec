@@ -69,8 +69,8 @@ public fun BroadcastReceiverScreen(
         onBack = onBack,
         onNavigate = onNavigate,
         onToggleAll = viewModel::toggleAll,
-        onAddFiles = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
-        onBackground = { gate.run(FeatureArea.BACKGROUND_SERVICE) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
         onRequestEnd = viewModel::requestEnd,
         onConfirmEnd = {
             val recipientId = viewModel.state.value.recipient.peerId
@@ -79,7 +79,7 @@ public fun BroadcastReceiverScreen(
         },
         onDismissEnd = viewModel::dismissEnd,
         onSeeCompletion = { onSeeCompletion(state.recipient.peerId) },
-        onOpenFolder = { gate.run(FeatureArea.TRANSFER_ENGINE) { onOpenFolder() } },
+        onOpenFolder = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { onOpenFolder() } },
     )
 }
 

@@ -4,8 +4,8 @@
 This complements Gradle's exit status, which the workflow must still preserve.
 JVM reports are checked for every current JUnit @Test method in the repository's
 ordinary src/test Kotlin sources, including the Slice 4R reducer/Room tests and Slice 4A runtime tests.
-The connected check inventories transport-lan, core-storage and core-data
-API-23 tasks (not app androidTests). A parameterized source method must appear
+The connected check inventories transport-lan, core-storage, core-data and
+app API-23 tasks. A parameterized source method must appear
 at least once; this check does not
 prove that every possible parameter value was exercised.
 
@@ -44,7 +44,7 @@ JVM_4R_FLOORS = {
     ("core-storage", "app.morsecode.core.storage.transfer.SingleFileTypedReaderRuntimeTest"): 3,
     ("transport-lan", "app.morsecode.transport.lan.security.Slice4bCompositionTest"): 23,
 }
-API23_REQUIRED_MODULES = frozenset({"transport-lan", "core-storage", "core-data"})
+API23_REQUIRED_MODULES = frozenset({"transport-lan", "core-storage", "core-data", "app"})
 # These fixed, non-identifying messages are logged only after their device
 # assertions pass. The streamed log survives the small API-23 ring buffer.
 API23_STORAGE_MARKERS = (
@@ -77,6 +77,7 @@ API23_FLOORS = {
     ("transport-lan", "app.morsecode.transport.lan.security.jpake.ModpJpakeMeasurementApi23Test"): 8,
     ("transport-lan", "app.morsecode.transport.lan.security.jpake.ModpJpakeSessionApi23Test"): 12,
     ("transport-lan", "app.morsecode.transport.lan.security.pairing.PakeSessionApi23Test"): 1,
+    ("app", "app.morsecode.transfer.TransferServiceApi23Test"): 4,
 }
 
 ANNOTATION = re.compile(r"^[ \t]*@(?:org\.junit\.)?Test\b", re.MULTILINE)

@@ -79,6 +79,7 @@ class FolderScreenTest {
     private lateinit var savedStateHandle: SavedStateHandle
 
     private var backPresses = 0
+    private val sentUris = mutableListOf<android.net.Uri>()
 
     private fun string(@StringRes id: Int) = context.getString(id)
 
@@ -140,6 +141,7 @@ class FolderScreenTest {
         ),
     ) {
         backPresses = 0
+        sentUris.clear()
         backOwner = TestBackOwner()
         savedStateHandle = SavedStateHandle(
             buildMap {
@@ -161,6 +163,7 @@ class FolderScreenTest {
                     FolderScreen(
                         onBack = { backPresses += 1 },
                         onNavigate = { _: MorseDestination -> },
+                        onSendItems = { uris, done -> sentUris += uris; done(uris.size) },
                         viewModel = viewModel,
                     )
                 }
@@ -348,7 +351,7 @@ class FolderScreenTest {
     }
 
     @Test
-    fun `sending a selection stays gated until the transfer engine exists`() {
+    fun `sending a selection offers exactly the selected files to the paired phone`() {
         showFolder()
         composeTestRule.onNodeWithContentDescription(string(R.string.files_select)).performClick()
         settle()
@@ -358,8 +361,9 @@ class FolderScreenTest {
         composeTestRule.onNodeWithText(string(R.string.action_send)).performClick()
         settle()
 
-        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertIsDisplayed()
-        assertEquals("a gated action must not navigate anywhere", 0, backPresses)
+        assertEquals(listOf(level("primary:Download/notes.txt")), sentUris.map { it.toString() })
+        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertDoesNotExist()
+        assertEquals("sending never navigates away from the folder", 0, backPresses)
     }
 
     @Test

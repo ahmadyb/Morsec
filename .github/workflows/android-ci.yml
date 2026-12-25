@@ -797,7 +797,7 @@ jobs:
 
       # The Gradle/action exit code alone does not rule out ignored tests or a
       # zero-test run. Check the actual API, status, XML cases and all current
-      # transport-lan, core-storage and core-data instrumentation source methods;
+      # transport-lan, core-storage, core-data and app instrumentation source methods;
       # never replace that exit.
       - name: Verify API 23 zero-skip test evidence
         if: ${{ !cancelled() }}

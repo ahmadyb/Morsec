@@ -26,6 +26,8 @@ import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.MorseFormatters
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.FakeLanTransferGateway
+import app.morsecode.transfer.LanTransferCoordinator
 import app.morsecode.ui.TestLifecycleOwner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -527,12 +529,14 @@ class TransferScreensTest {
     }
 
     @Test
-    fun `the inbound view's peer card names the Nearby phone`() {
+    fun `the inbound view's peer card names the same paired LAN phone`() {
+        // One session, two readings: the receiving-first view is the same pairing seen from
+        // the other end, so the peer card still names the phone the session is attached to.
         showScreen(TransferLayout.RECEIVING_FIRST)
 
         composeTestRule.onNodeWithText("Pixel 7X").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Connected · Phone · Nearby").assertExists()
-        composeTestRule.onNodeWithText("NEARBY").assertExists()
+        composeTestRule.onNodeWithText("Connected · Phone · LAN").assertExists()
+        composeTestRule.onNodeWithText("LAN").assertExists()
     }
 
     @Test
@@ -543,7 +547,7 @@ class TransferScreensTest {
         composeTestRule.onNodeWithText("SENDING").assertIsDisplayed()
         // 48.9 MB of a 144 MB file: the app's byte rule rounds whole megabytes from ten up,
         // so the line reads "49 MB" where the reference prints "48.9 MB".
-        composeTestRule.onNodeWithText("49 MB / 144 MB · 6.2 MB/s").assertIsDisplayed()
+        composeTestRule.onNodeWithText("49 MB / 144 MB · 0.0 MB/s").assertIsDisplayed()
     }
 
     @Test
@@ -562,7 +566,7 @@ class TransferScreensTest {
             viewModel.state.value.outbound.map { it.item.transferredBytes },
         )
         assertEquals(speedsBefore, viewModel.state.value.outbound.map { it.item.speedBytesPerSecond })
-        composeTestRule.onNodeWithText("49 MB / 144 MB · 6.2 MB/s").assertIsDisplayed()
+        composeTestRule.onNodeWithText("49 MB / 144 MB · 0.0 MB/s").assertIsDisplayed()
     }
 
     /**
@@ -612,35 +616,26 @@ class TransferScreensTest {
     }
 
     @Test
-    fun `add files says what this build cannot do yet rather than pretending`() {
+    fun `add files opens the system picker instead of explaining a missing engine`() {
         showScreen(TransferLayout.SENDING_FIRST)
 
         composeTestRule.onNodeWithText(string(R.string.transfer_add_files)).performClick()
         settle()
 
-        assertEquals(0, addFilesClicks)
-        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertIsDisplayed()
-        composeTestRule.onNodeWithText(
-            string(
-                R.string.gated_body,
-                string(R.string.gated_area_send),
-                5,
-                2,
-            ),
-        ).assertIsDisplayed()
+        assertEquals(1, addFilesClicks)
+        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertDoesNotExist()
     }
 
     @Test
-    fun `background says that the service is what is missing`() {
+    fun `background keeps the foreground service up and leaves the session running`() {
         showScreen(TransferLayout.SENDING_FIRST)
 
         composeTestRule.onNodeWithText(string(R.string.transfer_background)).performClick()
         settle()
 
-        assertEquals(0, backgroundClicks)
-        composeTestRule.onNodeWithText(
-            string(R.string.gated_body, string(R.string.gated_area_background), 8, 2),
-        ).assertIsDisplayed()
+        assertTrue("the service that owns the session was asked to stay up", gateway.serviceRequests > 0)
+        assertEquals("the screen leaves; the transfers do not", 1, backPresses)
+        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertDoesNotExist()
     }
 
     @Test
@@ -797,6 +792,7 @@ class TransferScreensTest {
     // ------------------------------------------------------------------- helpers
 
     private lateinit var viewModel: TransferViewModel
+    private lateinit var gateway: FakeLanTransferGateway
 
     private fun showScreen(layout: TransferLayout) {
         backPresses = 0
@@ -807,9 +803,15 @@ class TransferScreensTest {
         allToggles = 0
         addFilesClicks = 0
         backgroundClicks = 0
+        gateway = FakeLanTransferGateway()
+        gateway.seedFromUiSession(TransferFixtures.session(layout))
+        gateway.seedConnection(
+            LanTransferCoordinator.ConnectionState.Connected(TransferFixtures.session(layout).peer.name),
+        )
         viewModel = TransferViewModel(
             SavedStateHandle(mapOf(Routes.TRANSFER_ARG to layout.id)),
             formatters,
+            gateway,
         )
 
         composeTestRule.setContent {
@@ -819,6 +821,7 @@ class TransferScreensTest {
                         onBack = { backPresses += 1 },
                         onNavigate = { navigations = navigations + it },
                         onEnded = { endedCount += 1 },
+                        onAddFilesOverride = { addFilesClicks += 1 },
                         viewModel = viewModel,
                     )
                 }

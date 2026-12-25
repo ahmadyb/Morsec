@@ -77,8 +77,8 @@ public fun BroadcastSentScreen(
         onBack = onBack,
         onNavigate = onNavigate,
         onClear = viewModel::clear,
-        onAddFiles = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
-        onBackground = { gate.run(FeatureArea.BACKGROUND_SERVICE) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
         onEnded = onEnded,
     )
 }
@@ -392,15 +392,15 @@ public fun BroadcastReceivedScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gate = rememberFeatureGate()
-    val openFolder = { gate.run(FeatureArea.TRANSFER_ENGINE) { onOpenFolder() } }
+    val openFolder = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { onOpenFolder() } }
 
     BroadcastReceivedContent(
         state = state,
         onBack = onBack,
         onNavigate = onNavigate,
         onOpenFolder = openFolder,
-        onAddFiles = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
-        onBackground = { gate.run(FeatureArea.BACKGROUND_SERVICE) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
         onEnded = onEnded,
     )
 }

@@ -1,14 +1,26 @@
 package app.morsecode.ui.transfer
 
+import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.MorseFormatters
+import app.morsecode.core.model.SessionDirection
+import app.morsecode.core.model.TransferState as CoreTransferState
+import app.morsecode.core.transfer.identity.TransferId
+import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.LanTransferCoordinator.ConnectionState
+import app.morsecode.transfer.LanTransferGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /** Which of the two whole-session controls the action bar is offering. */
@@ -129,44 +141,68 @@ public data class TransferUiState(
  * The duplex session, as an explicit UI-state controller (master prompt §5 "Transfers").
  *
  * One view model for both approved views, because they are one session: which section leads
- * comes from the route's layout token, and every transition below acts on the session rather
- * than on a screen. Nothing here talks to a socket, a service or a clock — the engine arrives
- * in milestones 5 to 9, and until then the session is the fixture and the transitions are
- * the ones the user can see.
+ * comes from the route's layout token. The session it publishes is the live one -- engine
+ * snapshots through [LanTransferGateway], mapped field by field -- never a fixture, and
+ * every control forwards to the engine through the same gateway: pause, resume, cancel and
+ * retry act on exactly one delivery; the whole-session control pauses everything moving or
+ * resumes everything held; confirming End disconnects the paired session through the
+ * coordinator instead of repainting local state. Clearing completed rows is the one purely
+ * local act (the engine keeps its rows; the screen hides the finished ones it was asked to
+ * hide), which is why it reaches one direction only.
  *
- * The End confirmation lives here rather than in the screen so that its rule is testable
- * without one: asking to end opens the question, dismissing it changes nothing at all, and
- * confirming is the only thing that touches the session.
+ * Speeds are measured here from successive confirmed/optimistic byte counts: the engine
+ * reports positions, not rates, and a rate invented from a single snapshot would be a lie
+ * with a unit attached.
  */
 @HiltViewModel
 public class TransferViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val formatters: MorseFormatters,
+    private val gateway: LanTransferGateway,
 ) : ViewModel() {
 
     private val layout: TransferLayout =
         TransferLayout.fromId(savedStateHandle.get<String>(Routes.TRANSFER_ARG))
 
-    private val session = MutableStateFlow(TransferFixtures.session(layout))
-
     private val endConfirmationVisible = MutableStateFlow(false)
+    private val hiddenCompleted = MutableStateFlow<Set<TransferId>>(emptySet())
+    private val speedSamples = mutableMapOf<TransferId, Pair<Long, Long>>()
+    private var lastPeerName: String = ""
 
-    private val _state = MutableStateFlow(publish(session.value))
+    private val _state = MutableStateFlow(
+        publish(gateway.snapshots.value, gateway.connection.value, endVisible = false, hidden = emptySet()),
+    )
 
     /** What both views draw. */
     public val state: StateFlow<TransferUiState> = _state.asStateFlow()
 
-    /** Pause one row, if its state and its eligibility allow it. */
-    public fun pause(id: String) = row(id, TransferRowAction.PAUSE)
+    init {
+        viewModelScope.launch {
+            combine(gateway.snapshots, gateway.connection, endConfirmationVisible, hiddenCompleted) { snapshots, connection, endVisible, hidden ->
+                publish(snapshots, connection, endVisible, hidden)
+            }.collect { published -> _state.value = published }
+        }
+    }
 
-    /** Set one held row going again. */
-    public fun resume(id: String) = row(id, TransferRowAction.RESUME)
+    /** Pause one row through the engine, if its state allows it. */
+    public fun pause(id: String) {
+        launchCommand { gateway.pause(TransferId(id)); Unit }
+    }
 
-    /** Stop one row the user no longer wants. */
-    public fun cancel(id: String) = row(id, TransferRowAction.CANCEL)
+    /** Set one held row going again through re-negotiation at its confirmed offset. */
+    public fun resume(id: String) {
+        launchCommand { gateway.resume(TransferId(id)); Unit }
+    }
 
-    /** Send one failed row again, from the beginning. */
-    public fun retry(id: String) = row(id, TransferRowAction.RETRY)
+    /** Stop one row the user no longer wants; an inbound partial is deleted, never published. */
+    public fun cancel(id: String) {
+        launchCommand { gateway.cancel(TransferId(id)); Unit }
+    }
+
+    /** Send one failed row again, from its confirmed offset, file by file. */
+    public fun retry(id: String) {
+        launchCommand { gateway.retry(TransferId(id)); Unit }
+    }
 
     /**
      * The action bar's single whole-session control.
@@ -177,61 +213,174 @@ public class TransferViewModel @Inject constructor(
      * the action cannot disagree.
      */
     public fun toggleAll() {
-        mutate(TransferAllAction::toggled)
+        val action = _state.value.allAction
+        if (!action.enabled) return
+        viewModelScope.launch {
+            if (action.label == TransferAllLabel.RESUME_ALL) gateway.resumeAllPaused() else gateway.pauseAll()
+        }
     }
 
     /**
-     * Clear the completed rows of one section.
+     * Hide the completed rows of one section.
      *
      * The direction is the section, so this cannot reach the other one: clearing what has
      * been sent leaves what has been received exactly where it was.
      */
     public fun clearCompleted(direction: TransferDirection) {
-        mutate { current -> TransferRules.clearCompleted(current, direction) }
+        val ids = gateway.snapshots.value.values
+            .filter { it.state == CoreTransferState.COMPLETED && it.direction.toUi() == direction }
+            .map { it.transferId }
+        hiddenCompleted.update { current -> current + ids }
     }
 
     /** Ask to end the session. Nothing changes until the question is answered. */
     public fun requestEnd() {
         endConfirmationVisible.value = true
-        publishCurrent()
     }
 
     /** Keep transferring: the question closes and the session is untouched. */
     public fun dismissEnd() {
         endConfirmationVisible.value = false
-        publishCurrent()
     }
 
     /**
-     * End the session.
-     *
-     * Whatever was still moving, waiting or being verified becomes cancelled and keeps the
-     * bytes it reached; delivered, skipped and failed rows are left as they are, because
-     * ending a session does not undo a delivery and does not turn somebody else's failure
-     * into the user's cancellation.
+     * End the session for real: the coordinator closes the engine, which folds every
+     * unfinished delivery back to its durable confirmed frontier. Nothing is repainted
+     * locally to look ended -- the snapshots the engine folds are what the screen shows.
      */
     public fun confirmEnd() {
         endConfirmationVisible.value = false
-        mutate { current -> TransferRules.end(current) }
+        gateway.disconnect()
     }
 
-    private fun row(id: String, action: TransferRowAction) {
-        mutate { current -> TransferRules.apply(current, id, action) }
+    /**
+     * Background this session: the foreground service (already running since pairing) is
+     * asked to stay up, and the screen leaves. Transfers continue without a screen; the
+     * notification is where their progress lives until the user returns.
+     */
+    public fun background() {
+        gateway.ensureServiceRunning()
     }
 
-    /** Applies one transition to the session and re-publishes what the views draw. */
-    private fun mutate(transition: (TransferSession) -> TransferSession) {
-        session.update(transition)
-        publishCurrent()
+    /** Stages and enqueues picked documents; [onResult] receives how many were enqueued. */
+    public fun addFiles(uris: List<Uri>, onResult: (Int) -> Unit) {
+        viewModelScope.launch {
+            onResult(gateway.enqueuePickedUris(uris))
+        }
     }
 
-    private fun publishCurrent() {
-        _state.value = publish(session.value)
+    private fun launchCommand(block: suspend () -> Unit) {
+        viewModelScope.launch { block() }
     }
 
-    /** The session as the views read it, decided by [transferUiStateTo] and nothing else. */
-    private fun publish(session: TransferSession): TransferUiState =
-        transferUiStateTo(session, layout, formatters, endConfirmationVisible.value)
+    private fun publish(
+        snapshots: Map<TransferId, TransferSnapshot>,
+        connection: ConnectionState,
+        endVisible: Boolean,
+        hidden: Set<TransferId>,
+    ): TransferUiState {
+        if (connection is ConnectionState.Connected) {
+            lastPeerName = connection.peerName
+        }
+        val ordered = snapshots.values
+            .filter { it.transferId !in hidden || it.state != CoreTransferState.COMPLETED }
+            .sortedWith(compareBy<TransferSnapshot> { it.queueOrder }.thenBy { it.descriptor.displayName })
+        speedSamples.keys.retainAll(ordered.map { it.transferId }.toSet())
+        val items = ordered.map { it.toItem() }
+        val sessionId = ordered.firstOrNull()?.sessionId?.value.orEmpty()
+        val session = TransferSession(
+            id = sessionId,
+            peer = TransferPeer(
+                id = sessionId,
+                name = lastPeerName,
+                letter = lastPeerName.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                transport = "LAN",
+                address = "",
+            ),
+            outbound = items.filter { it.direction == TransferDirection.OUTGOING },
+            inbound = items.filter { it.direction == TransferDirection.INCOMING },
+        )
+        return transferUiStateTo(session, layout, formatters, endVisible)
+    }
+
+    private fun TransferSnapshot.toItem(): TransferItem {
+        val outbound = direction == SessionDirection.OUTBOUND
+        val transferred = if (outbound) optimisticBytes else confirmedBytes
+        return TransferItem(
+            id = transferId.value,
+            sessionId = sessionId.value,
+            direction = if (outbound) TransferDirection.OUTGOING else TransferDirection.INCOMING,
+            fileName = descriptor.displayName,
+            kind = mediaKindOf(descriptor.mimeType),
+            totalBytes = descriptor.totalBytes,
+            transferredBytes = transferred,
+            speedBytesPerSecond = speedFor(transferId, transferred),
+            state = state.toUiState(),
+            verification = verificationOutcome(),
+            retryEligible = state == CoreTransferState.FAILED_RETRYABLE,
+        )
+    }
+
+    private fun TransferSnapshot.verificationOutcome(): VerificationOutcome {
+        val info = verification ?: return VerificationOutcome.PENDING
+        val expected = info.expectedDigest
+        val observed = info.observedDigest
+        return when {
+            expected != null && observed != null -> if (expected == observed) {
+                VerificationOutcome.VERIFIED
+            } else {
+                VerificationOutcome.MISMATCH
+            }
+            else -> VerificationOutcome.PENDING
+        }
+    }
+
+    /** A measured rate from consecutive byte reports; zero when nothing moved or nothing is known yet. */
+    private fun speedFor(transferId: TransferId, bytes: Long): Long {
+        val now = SystemClock.elapsedRealtime()
+        val previous = speedSamples[transferId]
+        if (previous == null) {
+            speedSamples[transferId] = bytes to now
+            return 0L
+        }
+        val (previousBytes, previousAt) = previous
+        val elapsed = now - previousAt
+        if (bytes != previousBytes || elapsed >= SPEED_SAMPLE_REFRESH_MILLIS) {
+            speedSamples[transferId] = bytes to now
+        }
+        if (elapsed <= 0L || bytes <= previousBytes) return 0L
+        return (bytes - previousBytes) * 1_000L / elapsed
+    }
+
+    private fun CoreTransferState.toUiState(): TransferState = when (this) {
+        // Negotiation is the wire asking permission; on screen it is still waiting its turn.
+        CoreTransferState.QUEUED, CoreTransferState.NEGOTIATING -> TransferState.QUEUED
+        CoreTransferState.SENDING -> TransferState.SENDING
+        CoreTransferState.RECEIVING -> TransferState.RECEIVING
+        CoreTransferState.PAUSED_LOCAL, CoreTransferState.PAUSED_REMOTE -> TransferState.PAUSED
+        CoreTransferState.VERIFYING -> TransferState.VERIFYING
+        CoreTransferState.COMPLETED -> TransferState.DONE
+        CoreTransferState.FAILED_RETRYABLE, CoreTransferState.FAILED_FINAL -> TransferState.FAILED
+        CoreTransferState.CANCELLED -> TransferState.CANCELLED
+        CoreTransferState.SKIPPED -> TransferState.SKIPPED
+    }
+
+    private fun SessionDirection.toUi(): TransferDirection =
+        if (this == SessionDirection.OUTBOUND) TransferDirection.OUTGOING else TransferDirection.INCOMING
+
+    private fun mediaKindOf(mimeType: String): MediaKind = when {
+        mimeType.startsWith("image/") -> MediaKind.IMAGE
+        mimeType.startsWith("video/") -> MediaKind.VIDEO
+        mimeType.startsWith("audio/") -> MediaKind.AUDIO
+        mimeType == "application/vnd.android.package-archive" -> MediaKind.APK
+        mimeType.contains("zip") -> MediaKind.ZIP
+        mimeType.startsWith("text/") || mimeType == "application/pdf" || mimeType == "application/json" -> MediaKind.DOC
+        else -> MediaKind.OTHER
+    }
+
+    private companion object {
+        const val SPEED_SAMPLE_REFRESH_MILLIS: Long = 1_000L
+    }
 }
 
 /**

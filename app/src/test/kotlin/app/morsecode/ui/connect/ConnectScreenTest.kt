@@ -1,5 +1,7 @@
 package app.morsecode.ui.connect
 
+import app.morsecode.transfer.FakeLanTransferGateway
+
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
@@ -64,6 +66,7 @@ class ConnectScreenTest {
             FakeDeviceRepository(),
             FakeSettingsRepository(),
             MorseFormatters.forDefaultLocale(),
+            FakeLanTransferGateway(),
         )
         composeTestRule.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {

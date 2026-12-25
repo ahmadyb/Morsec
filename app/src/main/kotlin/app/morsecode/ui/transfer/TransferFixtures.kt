@@ -3,15 +3,15 @@ package app.morsecode.ui.transfer
 import app.morsecode.core.model.MediaKind
 
 /**
- * A sample duplex session, standing in for the transfer engine until milestone 5.
+ * A sample duplex session in the UI's own shape, kept for tests.
  *
  * **This is a fixture and not a simulated engine.** Nothing here advances, ticks, retries
  * itself or produces a byte: it is one fixed session with one row in each of the nine
- * states, so that the duplex views can be built, reviewed and tested against the whole
- * per-file matrix now, rather than after the engine exists. Every value below was chosen
- * once and is written down here; no value is generated, none is computed from the clock,
- * and nothing in the app reads this file except the session view model, which milestone 5
- * replaces with the engine's own session.
+ * states. Production no longer reads this file -- the session view model publishes the live
+ * engine's snapshots -- but tests still seed the fake gateway from these rows, converted to
+ * core snapshots, so the whole per-file matrix can be driven without a socket. Every value
+ * below was chosen once and is written down here; no value is generated, none is computed
+ * from the clock.
  *
  * The rows the reference document draws are kept as they are — `holiday_2019.mp4` moving
  * at 6.2 MB/s, `IMG_2043.jpg` queued behind it, `live_set_final.flac` held at 39.7 MB of

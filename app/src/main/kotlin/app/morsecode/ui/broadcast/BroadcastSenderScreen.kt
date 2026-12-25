@@ -104,8 +104,8 @@ public fun BroadcastSenderScreen(
         onNavigate = onNavigate,
         onRetry = { row -> viewModel.retry(row.key.recipientId, row.key.fileId) },
         onToggleAll = viewModel::toggleAll,
-        onAddFiles = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
-        onBackground = { gate.run(FeatureArea.BACKGROUND_SERVICE) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
         onRequestEnd = viewModel::requestEnd,
         onConfirmEnd = {
             viewModel.confirmEnd()

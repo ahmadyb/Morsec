@@ -4,22 +4,33 @@ import androidx.lifecycle.SavedStateHandle
 import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.MorseFormatters
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.FakeLanTransferGateway
+import app.morsecode.transfer.LanTransferCoordinator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLooper
 
 /**
  * The duplex session as a controller: what the route chooses, what the single whole-session
  * control offers, and what ending a session does.
  *
- * No coroutines and no looper: this view model holds its state directly rather than collecting
- * it, so what is asserted here is exactly what a screen would read.
+ * The view model reads the live gateway, so these tests seed a fake one with the fixture
+ * session's rows as core snapshots and let the fake fold commands the way the engine does.
+ * Commands run on the view-model scope (the main looper under Robolectric), so every action
+ * is followed by an idle: what is asserted afterwards is exactly what a screen would read.
  */
+@RunWith(RobolectricTestRunner::class)
 class TransferViewModelTest {
 
     private val formatters = MorseFormatters.forDefaultLocale()
+
+    private lateinit var gateway: FakeLanTransferGateway
+
+    private fun idle() = ShadowLooper.idleMainLooper()
 
     @Test
     fun `the route chooses which of the two views this is`() {
@@ -31,9 +42,9 @@ class TransferViewModelTest {
         assertEquals(TransferDirection.INCOMING, receiving.summaryLines.first().direction)
         assertEquals(2, receiving.summaryLines.size)
         assertEquals("the two views show the same session", sending.sessionId, receiving.sessionId)
-        assertNotEquals("but from their own end", sending.peer.id, receiving.peer.id)
-        assertEquals("the outbound view opens on the LAN phone", "LAN", sending.peer.transport)
-        assertEquals("the inbound view opens on the Nearby phone", "Nearby", receiving.peer.transport)
+        assertEquals("one pairing, read from either end", sending.peer.name, receiving.peer.name)
+        assertEquals("the paired phone is on the LAN transport", "LAN", sending.peer.transport)
+        assertEquals("LAN", receiving.peer.transport)
     }
 
     @Test
@@ -52,7 +63,7 @@ class TransferViewModelTest {
         // The bytes label follows the app's own rule: whole megabytes above ten.
         assertEquals("49 MB", holiday.transferred)
         assertEquals("144 MB", holiday.total)
-        assertEquals("6.2 MB/s", holiday.speed)
+        assertEquals("no rate exists until bytes are seen to move", "0.0 MB/s", holiday.speed)
         assertEquals("34%", holiday.percent)
         assertEquals("and the bar agrees with the label", 0.34f, holiday.item.fraction, 0.005f)
     }
@@ -63,6 +74,7 @@ class TransferViewModelTest {
         val before = viewModel.state.value
 
         viewModel.pause("v1")
+        idle()
 
         val after = viewModel.state.value
         assertEquals(TransferState.PAUSED, after.outbound.first { it.item.id == "v1" }.item.state)
@@ -81,6 +93,7 @@ class TransferViewModelTest {
         assertEquals(TransferAllLabel.PAUSE_ALL, viewModel.state.value.allAction.label)
 
         viewModel.toggleAll()
+        idle()
 
         val paused = viewModel.state.value
         assertEquals(
@@ -96,10 +109,12 @@ class TransferViewModelTest {
     fun `the control offers resume once everything is held, and resuming sets each row going again`() {
         val viewModel = viewModel()
         viewModel.toggleAll()
+        idle()
         assertEquals(TransferAllLabel.RESUME_ALL, viewModel.state.value.allAction.label)
         assertTrue(viewModel.state.value.allAction.enabled)
 
         viewModel.toggleAll()
+        idle()
 
         val resumed = viewModel.state.value
         assertEquals(TransferAllLabel.PAUSE_ALL, resumed.allAction.label)
@@ -140,6 +155,7 @@ class TransferViewModelTest {
         val viewModel = viewModel()
 
         viewModel.clearCompleted(TransferDirection.OUTGOING)
+        idle()
 
         val after = viewModel.state.value
         assertTrue("the delivered outbound file is gone", after.outbound.none { it.item.id == "z1" })
@@ -155,7 +171,9 @@ class TransferViewModelTest {
         val viewModel = viewModel()
 
         viewModel.clearCompleted(TransferDirection.INCOMING)
+        idle()
         viewModel.clearCompleted(TransferDirection.INCOMING)
+        idle()
 
         val after = viewModel.state.value
         assertEquals(listOf("z2", "i3", "a2"), after.inbound.map { it.item.id })
@@ -168,6 +186,7 @@ class TransferViewModelTest {
         val before = viewModel.state.value.outbound.map { it.item.id }
 
         viewModel.clearCompleted(TransferDirection.OUTGOING)
+        idle()
 
         val after = viewModel.state.value.outbound.map { it.item.id }
         assertEquals(
@@ -203,6 +222,7 @@ class TransferViewModelTest {
         val before = viewModel.state.value.outbound.map { it.item.state }
 
         viewModel.requestEnd()
+        idle()
 
         assertTrue(viewModel.state.value.endConfirmationVisible)
         assertEquals(before, viewModel.state.value.outbound.map { it.item.state })
@@ -216,7 +236,9 @@ class TransferViewModelTest {
         val before = viewModel.state.value
 
         viewModel.requestEnd()
+        idle()
         viewModel.dismissEnd()
+        idle()
 
         val after = viewModel.state.value
         assertFalse(after.endConfirmationVisible)
@@ -230,7 +252,9 @@ class TransferViewModelTest {
         val viewModel = viewModel()
 
         viewModel.requestEnd()
+        idle()
         viewModel.confirmEnd()
+        idle()
 
         val after = viewModel.state.value
         assertFalse(after.endConfirmationVisible)
@@ -247,6 +271,7 @@ class TransferViewModelTest {
         )
         assertEquals(0, after.unfinishedCount)
         assertFalse("nothing is left for the action bar to pause", after.allAction.enabled)
+        assertEquals("ending asked the coordinator, which folds the rows itself", 1, gateway.disconnects)
     }
 
     @Test
@@ -258,6 +283,7 @@ class TransferViewModelTest {
 
         // Even after every whole-session action, the finished row is still finished.
         viewModel.toggleAll()
+        idle()
         val stillDone = viewModel.state.value.outbound.first { it.item.id == completed.item.id }
         assertEquals(TransferState.DONE, stillDone.item.state)
         assertFalse(stillDone.item.actions.any)
@@ -281,8 +307,15 @@ class TransferViewModelTest {
     private fun viewModel(layout: TransferLayout = TransferLayout.SENDING_FIRST) =
         viewModel(layout.id)
 
-    private fun viewModel(layoutId: String) = TransferViewModel(
-        SavedStateHandle(mapOf(Routes.TRANSFER_ARG to layoutId)),
-        formatters,
-    )
+    private fun viewModel(layoutId: String): TransferViewModel {
+        gateway = FakeLanTransferGateway()
+        val layout = TransferLayout.fromId(layoutId)
+        gateway.seedFromUiSession(TransferFixtures.session(layout))
+        gateway.seedConnection(LanTransferCoordinator.ConnectionState.Connected("Ravi's Redmi"))
+        return TransferViewModel(
+            SavedStateHandle(mapOf(Routes.TRANSFER_ARG to layoutId)),
+            formatters,
+            gateway,
+        )
+    }
 }

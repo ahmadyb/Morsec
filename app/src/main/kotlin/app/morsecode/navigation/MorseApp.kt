@@ -1,6 +1,8 @@
 package app.morsecode.navigation
 
 import android.net.Uri
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -15,6 +17,7 @@ import app.morsecode.ui.broadcast.BroadcastReceiverScreen
 import app.morsecode.ui.broadcast.BroadcastSenderScreen
 import app.morsecode.ui.broadcast.BroadcastSentScreen
 import app.morsecode.ui.connect.ConnectScreen
+import app.morsecode.ui.connect.PairingPromptHost
 import app.morsecode.ui.crashes.CrashesScreen
 import app.morsecode.ui.doctor.DoctorScreen
 import app.morsecode.ui.files.FilesScreen
@@ -27,6 +30,7 @@ import app.morsecode.ui.onboarding.OnboardingScreen
 import app.morsecode.ui.settings.SettingsScreen
 import app.morsecode.ui.transfer.TransferLayout
 import app.morsecode.ui.transfer.TransferScreen
+import app.morsecode.ui.transfer.TransferViewModel
 import app.morsecode.ui.video.VideoPlayerScreen
 import app.morsecode.ui.viewer.ViewerScreen
 
@@ -43,6 +47,7 @@ public fun MorseApp(
     startDestination: String,
     navController: NavHostController = rememberNavController(),
 ) {
+    Box {
     NavHost(navController = navController, startDestination = startDestination) {
 
         composable(Routes.ONBOARDING) {
@@ -68,7 +73,9 @@ public fun MorseApp(
         }
 
         composable(Routes.FILES) {
+            val sender: TransferViewModel = hiltViewModel()
             FilesScreen(
+                onSendItems = { uris, done -> sender.addFiles(uris, done) },
                 onNavigate = navController::navigateTopLevel,
                 onOpenFolder = { treeUri ->
                     navController.navigateSimple(Routes.folder(Uri.encode(treeUri)))
@@ -97,7 +104,11 @@ public fun MorseApp(
                 },
             ),
         ) {
-            ViewerScreen(onBack = navController::back)
+            val sender: TransferViewModel = hiltViewModel()
+            ViewerScreen(
+                onBack = navController::back,
+                onSendItems = { uris, done -> sender.addFiles(uris, done) },
+            )
         }
 
         // The music player: the tapped track inside the queue Files was showing, with
@@ -235,14 +246,20 @@ public fun MorseApp(
                 navArgument(Routes.FOLDER_ARG) { type = NavType.StringType },
             ),
         ) {
+            val sender: TransferViewModel = hiltViewModel()
             FolderScreen(
                 onBack = navController::back,
                 onNavigate = navController::navigateTopLevel,
+                onSendItems = { uris, done -> sender.addFiles(uris, done) },
             )
         }
 
         composable(Routes.HISTORY) {
-            HistoryScreen(onNavigate = navController::navigateTopLevel)
+            val sender: TransferViewModel = hiltViewModel()
+            HistoryScreen(
+                onNavigate = navController::navigateTopLevel,
+                onSendItems = { uris, done -> sender.addFiles(uris, done) },
+            )
         }
 
         composable(Routes.SETTINGS) {
@@ -277,6 +294,10 @@ public fun MorseApp(
                 onOpenDoctor = { navController.navigateSimple(Routes.DOCTOR) },
             )
         }
+    }
+    // Pairing questions are app-global: they arrive over whatever screen is showing, and a
+    // dismissed question must never silently approve a pairing nobody saw.
+    PairingPromptHost()
     }
 }
 

@@ -39,13 +39,11 @@ import app.morsecode.core.design.component.morseScrollbar
 import app.morsecode.core.design.icon.MorseIcons
 import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
-import app.morsecode.core.model.FeatureArea
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.ui.common.MorseMediaRow
 import app.morsecode.ui.common.MorseSelectionBar
 import app.morsecode.ui.common.MorseTabScaffold
 import app.morsecode.ui.common.ShareFiles
-import app.morsecode.ui.common.rememberFeatureGate
 import kotlinx.coroutines.launch
 
 /**
@@ -70,13 +68,25 @@ import kotlinx.coroutines.launch
 public fun FolderScreen(
     onBack: () -> Unit,
     onNavigate: (MorseDestination) -> Unit,
+    /** Hands the selection to the live transfer stack; see [ViewerScreen] for the contract. */
+    onSendItems: ((List<android.net.Uri>, (Int) -> Unit) -> Unit)? = null,
     viewModel: FolderViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val colors = MorseTheme.colors
+    val sendNoneMessage = stringResource(R.string.transfer_added_none)
+    val sendOneFormat = stringResource(R.string.transfer_added_one)
+    val sendManyFormat = stringResource(R.string.transfer_added_many)
+    val sendFeedback: (Int) -> Unit = { count ->
+        val message = when (count) {
+            0 -> sendNoneMessage
+            1 -> sendOneFormat.format(count)
+            else -> sendManyFormat.format(count)
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
     val metrics = MorseTheme.metrics
-    val gate = rememberFeatureGate()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -247,7 +257,15 @@ public fun FolderScreen(
                         }
                     }
                 },
-                onSend = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
+                onSend = {
+                    val uris = viewModel.selectedItems()
+                        .mapNotNull { item -> item.uriString?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } }
+                    if (uris.isNotEmpty() && onSendItems != null) {
+                        onSendItems(uris, sendFeedback)
+                    } else {
+                        Toast.makeText(context, sendNoneMessage, Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onClear = viewModel::clearSelection,
             )
         }

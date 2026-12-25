@@ -74,6 +74,7 @@ class ViewerScreenTest {
     private lateinit var repository: FakeMediaRepository
     private lateinit var savedStateHandle: SavedStateHandle
     private var backPresses = 0
+    private val sentUris = mutableListOf<android.net.Uri>()
 
     /** Five photographs, in the order the grid was showing them. */
     private val photos = listOf(
@@ -268,13 +269,14 @@ class ViewerScreenTest {
     }
 
     @Test
-    fun `sending is gated until the transfer engine exists`() {
+    fun `sending offers the photograph being shown to the paired phone`() {
         showViewer()
 
         composeTestRule.onNodeWithContentDescription(string(R.string.viewer_send)).performClick()
         settle()
 
-        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertIsDisplayed()
+        assertEquals(listOf(photos[2].uriString), sentUris.map { it.toString() })
+        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertDoesNotExist()
     }
 
     @Test
@@ -328,6 +330,7 @@ class ViewerScreenTest {
         restoredIndex: Int? = null,
     ) {
         backPresses = 0
+        sentUris.clear()
         owner = TestLifecycleOwner()
         savedStateHandle = SavedStateHandle(
             buildMap<String, Any?> {
@@ -346,7 +349,11 @@ class ViewerScreenTest {
         composeTestRule.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                 MorseTheme(reducedMotion = true) {
-                    ViewerScreen(onBack = { backPresses += 1 }, viewModel = viewModel)
+                    ViewerScreen(
+                        onBack = { backPresses += 1 },
+                        onSendItems = { uris, done -> sentUris += uris; done(uris.size) },
+                        viewModel = viewModel,
+                    )
                 }
             }
         }

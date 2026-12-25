@@ -99,7 +99,7 @@ public fun BroadcastPickScreen(
         onBack = onBack,
         onNavigate = onNavigate,
         onToggle = viewModel::toggle,
-        onRefresh = { gate.run(FeatureArea.LAN_TRANSPORT) { } },
+        onRefresh = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
         onBroadcast = {
             Toast.makeText(context, started, Toast.LENGTH_SHORT).show()
             onBroadcastTo(viewModel.chosenToken())

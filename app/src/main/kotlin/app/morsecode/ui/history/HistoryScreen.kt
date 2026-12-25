@@ -49,33 +49,43 @@ import app.morsecode.core.design.component.morseScrollbar
 import app.morsecode.core.design.icon.MorseIcons
 import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
-import app.morsecode.core.model.FeatureArea
 import app.morsecode.core.model.HistoryEntry
 import app.morsecode.core.model.MediaItem
 import app.morsecode.core.model.SessionDirection
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.ui.common.MorseTabScaffold
 import app.morsecode.ui.common.ShareFiles
-import app.morsecode.ui.common.rememberFeatureGate
 
 /**
  * The History destination: one table, two tabs.
  *
  * Rows are grouped by day and carry the reference's per-row overflow menu. Open
  * and Share are real system actions on the stored uri, Remove deletes the row,
- * Delete file deletes the file, and Send again is gated until the transfer
- * engine exists.
+ * Delete file deletes the file, and Send again re-offers the file to the
+ * live transfer stack (when a peer is paired); without one it says so.
  */
 @Composable
 public fun HistoryScreen(
     onNavigate: (MorseDestination) -> Unit,
+    /** Re-offers a finished file to the live transfer stack; see [ViewerScreen]. */
+    onSendItems: ((List<android.net.Uri>, (Int) -> Unit) -> Unit)? = null,
     viewModel: HistoryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = MorseTheme.colors
+    val sendNoneMessage = stringResource(R.string.transfer_added_none)
+    val sendOneFormat = stringResource(R.string.transfer_added_one)
+    val sendManyFormat = stringResource(R.string.transfer_added_many)
+    val sendFeedback: (Int) -> Unit = { count ->
+        val message = when (count) {
+            0 -> sendNoneMessage
+            1 -> sendOneFormat.format(count)
+            else -> sendManyFormat.format(count)
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
     val metrics = MorseTheme.metrics
     val context = LocalContext.current
-    val gate = rememberFeatureGate()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -159,7 +169,16 @@ public fun HistoryScreen(
                                     }
                                 }
                             },
-                            onSendAgain = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
+                            onSendAgain = {
+                                val uri = entry.resultUriString?.let {
+                                    runCatching { android.net.Uri.parse(it) }.getOrNull()
+                                }
+                                if (uri != null && onSendItems != null) {
+                                    onSendItems(listOf(uri), sendFeedback)
+                                } else {
+                                    Toast.makeText(context, sendNoneMessage, Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             onRemove = {
                                 viewModel.remove(entry)
                                 Toast.makeText(context, R.string.history_removed, Toast.LENGTH_SHORT).show()

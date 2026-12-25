@@ -258,10 +258,10 @@ class EvidenceGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.EvidenceError, "skipped tests"):
             self.check_api()
 
-    def test_all_three_api23_modules_and_their_reported_methods_are_required(self) -> None:
+    def test_all_api23_modules_and_their_reported_methods_are_required(self) -> None:
         self.all_api_modules()
         result, expected = self.check_all_api_modules()
-        self.assertEqual(3, result.tests)
+        self.assertEqual(4, result.tests)
         self.assertEqual(gate.API23_REQUIRED_MODULES, frozenset(expected))
         for missing in gate.API23_REQUIRED_MODULES:
             with self.subTest(missing=missing):
@@ -325,7 +325,7 @@ class EvidenceGateTest(unittest.TestCase):
         self.assertTrue(gate.API23_REQUIRED_MODULES.issubset(device))
         for (module, classname), floor in gate.API23_FLOORS.items():
             self.assertGreaterEqual(sum(cls == classname for cls, _ in device[module]), floor)
-        self.assertEqual(106, sum(gate.API23_FLOORS.values()))
+        self.assertEqual(110, sum(gate.API23_FLOORS.values()))
 
 
 def make_xml(cases: list[tuple[str, str]]) -> str:

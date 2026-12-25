@@ -60,7 +60,6 @@ import app.morsecode.core.design.component.morseScrollbar
 import app.morsecode.core.design.icon.MorseIcons
 import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
-import app.morsecode.core.model.FeatureArea
 import app.morsecode.core.model.MediaItem
 import app.morsecode.core.model.SortDirection
 import app.morsecode.core.model.SortKey
@@ -74,7 +73,6 @@ import app.morsecode.ui.common.MediaOpen
 import app.morsecode.ui.common.MorseTabScaffold
 import app.morsecode.ui.common.ShareFiles
 import app.morsecode.ui.common.mediaOpenFor
-import app.morsecode.ui.common.rememberFeatureGate
 import kotlinx.coroutines.launch
 
 @StringRes
@@ -91,7 +89,8 @@ private fun tabLabelRes(tab: FilesTab): Int = when (tab) {
  *
  * Photos and videos use the reference's 3-column grid with day sections and a
  * select-all circle per section; music, apps and documents use rows. Selection
- * drives a bottom bar with a real system share and a gated Send, and the Files
+ * drives a bottom bar with a real system share and a Send that hands the
+ * selection to the live transfer stack (when a peer is paired), and the Files
  * tab can add an SAF folder, which is a genuine grant the app keeps.
  */
 @Composable
@@ -114,13 +113,25 @@ public fun FilesScreen(
      * disagree with the one this grid was showing.
      */
     onOpenVideo: (MediaItem) -> Unit,
+    /** Hands the selection to the live transfer stack; see [ViewerScreen] for the contract. */
+    onSendItems: ((List<android.net.Uri>, (Int) -> Unit) -> Unit)? = null,
     viewModel: FilesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val colors = MorseTheme.colors
+    val sendNoneMessage = stringResource(R.string.transfer_added_none)
+    val sendOneFormat = stringResource(R.string.transfer_added_one)
+    val sendManyFormat = stringResource(R.string.transfer_added_many)
+    val sendFeedback: (Int) -> Unit = { count ->
+        val message = when (count) {
+            0 -> sendNoneMessage
+            1 -> sendOneFormat.format(count)
+            else -> sendManyFormat.format(count)
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
     val metrics = MorseTheme.metrics
-    val gate = rememberFeatureGate()
     val scope = rememberCoroutineScope()
     // Chooser title for "share outside Morsecode"; resolved in composition so the
     // click lambda never reads resources through LocalContext.
@@ -231,7 +242,15 @@ public fun FilesScreen(
                         }
                     }
                 },
-                onSend = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
+                onSend = {
+                    val uris = viewModel.selectedItems()
+                        .mapNotNull { item -> item.uriString?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } }
+                    if (uris.isNotEmpty() && onSendItems != null) {
+                        onSendItems(uris, sendFeedback)
+                    } else {
+                        Toast.makeText(context, sendNoneMessage, Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onClear = viewModel::clearSelection,
             )
         }

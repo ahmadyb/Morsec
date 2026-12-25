@@ -51,11 +51,9 @@ import app.morsecode.core.design.component.MorseLoading
 import app.morsecode.core.design.icon.MorseIcons
 import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
-import app.morsecode.core.model.FeatureArea
 import app.morsecode.core.model.MediaItem
 import app.morsecode.ui.common.MediaFullImage
 import app.morsecode.ui.common.ShareFiles
-import app.morsecode.ui.common.rememberFeatureGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -90,6 +88,12 @@ private val ViewerActionGlyph = Color(0xFFDDDDDD)
 @Composable
 public fun ViewerScreen(
     onBack: () -> Unit,
+    /**
+     * Hands picked files to the live transfer stack; the host answers with how many
+     * were enqueued. Null when no session host is wired (previews, tests): Send then
+     * says honestly that nothing could be added instead of pretending.
+     */
+    onSendItems: ((List<android.net.Uri>, (Int) -> Unit) -> Unit)? = null,
     viewModel: ViewerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -107,6 +111,17 @@ public fun ViewerScreen(
     val deleteDescription = stringResource(R.string.viewer_delete)
     val infoDescription = stringResource(R.string.viewer_info)
     val sendDescription = stringResource(R.string.viewer_send)
+    val sendNoneMessage = stringResource(R.string.transfer_added_none)
+    val sendOneFormat = stringResource(R.string.transfer_added_one)
+    val sendManyFormat = stringResource(R.string.transfer_added_many)
+    val sendFeedback: (Int) -> Unit = { count ->
+        val message = when (count) {
+            0 -> sendNoneMessage
+            1 -> sendOneFormat.format(count)
+            else -> sendManyFormat.format(count)
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
     val hintText = stringResource(R.string.viewer_hint)
     val loadingText = stringResource(R.string.viewer_loading)
     val noShareTarget = stringResource(R.string.error_share_no_app)
@@ -121,7 +136,6 @@ public fun ViewerScreen(
     // looper is a crash rather than a warning.
     val main = Dispatchers.Main.immediate
 
-    val gate = rememberFeatureGate()
     val items = state.items
     val count = items.size
     val current = state.current
@@ -351,7 +365,14 @@ public fun ViewerScreen(
                         iconRes = MorseIcons.send,
                         description = sendDescription,
                         accent = true,
-                        onClick = { gate.run(FeatureArea.TRANSFER_ENGINE) { } },
+                        onClick = {
+                            val uri = current?.uriString?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                            if (uri != null && onSendItems != null) {
+                                onSendItems(listOf(uri), sendFeedback)
+                            } else {
+                                Toast.makeText(context, sendNoneMessage, Toast.LENGTH_SHORT).show()
+                            }
+                        },
                     )
                 }
             }

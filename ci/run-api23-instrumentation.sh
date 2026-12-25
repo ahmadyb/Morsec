@@ -48,7 +48,8 @@ JPAKE_TAG="${JPAKE_PHASE_TAG:-MorsecJpakePhase}"
 # Never allow an earlier connected run's XML to substitute for this run.
 if ! rm -rf transport-lan/build/outputs/androidTest-results/connected \
             core-storage/build/outputs/androidTest-results/connected \
-            core-data/build/outputs/androidTest-results/connected; then
+            core-data/build/outputs/androidTest-results/connected \
+            app/build/outputs/androidTest-results/connected; then
   echo "Cannot clear stale connected-test results" >&2
   printf '1\n' > ci-logs/60-api23-exit-status.txt
   exit 1
@@ -73,7 +74,8 @@ timeout --kill-after="${TIMEOUT_GRACE_SECONDS}s" "${TIMEOUT_BOUND_SECONDS}s" \
   ./gradlew --no-daemon --no-parallel --stacktrace --console=plain \
   :transport-lan:connectedDebugAndroidTest \
   :core-storage:connectedDebugAndroidTest \
-  :core-data:connectedDebugAndroidTest > ci-logs/60-api23-connected.log 2>&1
+  :core-data:connectedDebugAndroidTest \
+  :app:connectedDebugAndroidTest > ci-logs/60-api23-connected.log 2>&1
 status=$?
 
 # Written immediately: the value must survive even if this script is killed afterwards, which is

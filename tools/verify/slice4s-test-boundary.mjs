@@ -37,7 +37,7 @@ const PIN = {
   // Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) and the
   // production transfer engine that now calls it. All production source/build
   // files remain fingerprinted; the pin is reviewed at each checkpoint.
-  production: '787d2782b1a92a5ca341964a5f66012c3fff27c22d5db1bdcffdb6a158e20d41',
+  production: '3b7469ea695b59956792f902ea07c929f0b6497b903f8c3e2647f35975582b59',
   gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
   readiness: '26dce7bff31d3b28f9c8e321744818ebb55893786448adc9f761e3a854593a23',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
@@ -149,13 +149,14 @@ function deviceCi(files) {
     script.includes(':core-storage:connectedDebugAndroidTest') && script.includes(':core-data:connectedDebugAndroidTest') &&
     script.includes('core-storage/build/outputs/androidTest-results/connected') && script.includes('exit "$status"') &&
     script.includes('adb logcat -v time -s "$STORAGE_TAG:I" >> ci-logs/63-api23-storage-observations.log') &&
-    evidence.includes('API23_REQUIRED_MODULES = frozenset({"transport-lan", "core-storage", "core-data"})') &&
+    evidence.includes('API23_REQUIRED_MODULES = frozenset({"transport-lan", "core-storage", "core-data", "app"})') &&
+    script.includes(':app:connectedDebugAndroidTest') &&
     evidence.includes('for marker in API23_STORAGE_MARKERS:') && evidence.includes('API-23 storage observation missing:') &&
     evidence.includes('source_dirs = [root / module / "src/androidTest" for module in sorted(required)]') &&
     evidence.includes('for module in required') && evidence.includes('require_source_coverage(results, expected, required)') &&
     evidence.includes('StorageSourceApi23Test"): 9') && evidence.includes('StorageDestinationApi23Test"): 8') &&
     evidence.includes('RoomStorageApi23Test"): 6') &&
-    text(files, P.fixtures).includes('test_all_three_api23_modules_and_their_reported_methods_are_required') &&
+    text(files, P.fixtures).includes('test_all_api23_modules_and_their_reported_methods_are_required') &&
     text(files, P.apk).includes('validate_manifests(') && text(files, P.apk).includes('validate_dex(') &&
     text(files, P.apkFixtures).includes('test_production_manifest_and_every_test_only_dex_marker_are_rejected');
 }
@@ -165,7 +166,7 @@ const rules = [
   ['reviewed production fingerprint holds; runtime has no multiplexer and only engine callers', unchangedAndInert],
   ['payload gate/readiness are exactly the authorised Phase 2 state; exactly Room v1/v2', closedGateAndSchemas],
   ['real API-23 framework, descriptor, Room and reopened-file tests are present', frameworkEvidenceSources],
-  ['CI runs APK boundary fixtures, all three device tasks and per-method evidence', deviceCi],
+  ['CI runs APK boundary fixtures, all device tasks and per-method evidence', deviceCi],
 ];
 function mutate(files, path, oldText, replacement) {
   const old = text(files, path);
