@@ -10,6 +10,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -34,6 +35,7 @@ import java.io.File
  * Test method names are camelCase like every other instrumentation suite in this repo: the
  * backticked sentence names used elsewhere in unit tests broke D8 dexing of this APK.
  */
+@HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 public class TransferServiceApi23Test {
 
