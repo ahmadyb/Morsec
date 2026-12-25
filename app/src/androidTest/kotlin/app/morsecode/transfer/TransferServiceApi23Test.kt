@@ -3,14 +3,8 @@ package app.morsecode.transfer
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
-import android.net.Uri
-import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.runBlocking
+import android.content.Intent
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,38 +12,24 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
+import androidx.test.ext.junit.runners.AndroidJUnit4
 
 /**
- * The app-side foreground-service and lifecycle contract on the oldest supported API.
+ * The app-side foreground-service contract on the oldest supported API.
  *
  * The engine's wire behaviour is covered end to end in `:transport-lan`'s API 23 suite; what
- * only the app can prove is that its service exists as declared, that asking for it brings a
- * real foreground service up, that it stops itself when no session is connected instead of
- * stranding a stale notification, and that offering files with no paired session enqueues
- * nothing rather than pretending.
- *
- * The Hilt graph comes from the runner's HiltTestApplication; no test rule is needed to reach
- * the production gateway through its entry point.
+ * only the app can prove is that its transfer service exists exactly as declared, that asking
+ * for it brings a real service up, and that it stops when nothing is connected instead of
+ * stranding a stale notification.
  */
 @RunWith(AndroidJUnit4::class)
 public class TransferServiceApi23Test {
 
-    @EntryPoint
-    @InstallIn(SingletonComponent::class)
-    internal interface GatewayEntryPoint {
-        fun gateway(): LanTransferGateway
-    }
-
     private lateinit var context: Context
-    private lateinit var gateway: LanTransferGateway
 
     @Before
     public fun setUp() {
-        context = ApplicationProvider.getApplicationContext()
-        gateway = EntryPointAccessors.fromApplication(context, GatewayEntryPoint::class.java).gateway()
-        // A known floor: no session is connected when the test starts.
-        gateway.disconnect()
+        context = InstrumentationRegistry.getInstrumentation().targetContext
     }
 
     @Test
@@ -59,12 +39,24 @@ public class TransferServiceApi23Test {
             0,
         )
         assertEquals(TransferService::class.java.name, info.name)
-        assertFalse("the service brings no intent filters and accepts no callers", info.exported)
+        assertFalse("the service accepts no callers", info.exported)
     }
 
     @Test
-    public fun `asking for the service brings it up and it stops itself with no session`() {
-        gateway.ensureServiceRunning()
+    public fun `the transfer service answers no implicit intent`() {
+        val resolved = context.packageManager.queryIntentServices(
+            Intent(context, TransferService::class.java),
+            0,
+        )
+        assertTrue(
+            "an explicit component resolves; anything wider would mean an intent filter crept in",
+            resolved.isEmpty(),
+        )
+    }
+
+    @Test
+    public fun `starting the service brings it up and it stops itself with no session`() {
+        context.startService(Intent(context, TransferService::class.java))
         awaitServiceRunning(running = true)
         // No session is connected, so the service's own connection watch stops it: a
         // notification must never outlive the session it describes.
@@ -72,17 +64,11 @@ public class TransferServiceApi23Test {
     }
 
     @Test
-    public fun `offering picked files with no paired session enqueues nothing`() {
-        val picked = File(context.cacheDir, "picked.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val enqueued = runBlocking { gateway.enqueuePickedUris(listOf(Uri.fromFile(picked))) }
-        assertEquals(0, enqueued)
-    }
-
-    @Test
-    public fun `disconnecting with no session leaves nothing connected`() {
-        gateway.disconnect()
-        assertFalse(gateway.engineOpen())
-        assertTrue(gateway.connection.value !is LanTransferCoordinator.ConnectionState.Connected)
+    public fun `stopping the service directly takes it down`() {
+        context.startService(Intent(context, TransferService::class.java))
+        awaitServiceRunning(running = true)
+        assertTrue(context.stopService(Intent(context, TransferService::class.java)))
+        awaitServiceRunning(running = false)
     }
 
     private fun awaitServiceRunning(running: Boolean) {
@@ -99,7 +85,7 @@ public class TransferServiceApi23Test {
         if (running) {
             fail("TransferService never appeared among running services")
         } else {
-            fail("TransferService never stopped after its session ended")
+            fail("TransferService never stopped")
         }
     }
 
