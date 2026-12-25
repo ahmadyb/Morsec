@@ -27,6 +27,10 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "app.morsecode.MorseTestRunner"
+        // The app plus its instrumentation libraries (Espresso, Compose test, Hilt testing)
+        // crosses a single dex file; multidex is native from API 21, so this is a build-time
+        // split only, with no legacy multidex library on the classpath.
+        multiDexEnabled = true
         vectorDrawables.useSupportLibrary = false
 
     }

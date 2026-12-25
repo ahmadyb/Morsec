@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 /**
@@ -24,6 +25,7 @@ import org.robolectric.shadows.ShadowLooper
  * is followed by an idle: what is asserted afterwards is exactly what a screen would read.
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class TransferViewModelTest {
 
     private val formatters = MorseFormatters.forDefaultLocale()
