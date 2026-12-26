@@ -10,6 +10,8 @@ import app.morsecode.core.transfer.effect.TransferEffect
 import app.morsecode.core.transfer.error.TransferError
 import app.morsecode.core.transfer.identity.BatchId
 import app.morsecode.core.transfer.identity.ConfirmedOffset
+import app.morsecode.core.transfer.identity.RecipientId
+import app.morsecode.core.transfer.integrity.Sha256Digest
 import app.morsecode.core.transfer.identity.FileId
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import app.morsecode.core.transfer.identity.SessionId
@@ -36,6 +38,7 @@ import app.morsecode.transport.lan.security.pairing.authenticated
 import app.morsecode.transport.lan.security.pairing.runPairing
 import java.io.File
 import java.io.InputStream
+import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -80,9 +83,28 @@ class LanTransferEngineTest {
     private fun root(): File = Files.createTempDirectory("lan-engine-jvm-").toFile().also { roots += it }
 
     /** SSLSocket-shaped transport for the host JVM; never claims TLS. */
-    private class PlainSocket(private val socket: Socket) : SSLSocket() {
+    private class PlainSocket(
+        private val socket: Socket,
+        private val flipByteAt: Long = -1L,
+    ) : SSLSocket() {
         override fun getInputStream(): InputStream = socket.getInputStream()
-        override fun getOutputStream(): OutputStream = socket.getOutputStream()
+        override fun getOutputStream(): OutputStream {
+            val raw = socket.getOutputStream()
+            if (flipByteAt < 0L) return raw
+            // One flipped payload byte, well past the pairing handshake: the record AEAD
+            // must catch it, and only on this leg's session.
+            return object : FilterOutputStream(raw) {
+                private var written = 0L
+                override fun write(b: Int) {
+                    val value = if (written == flipByteAt) b xor 0xFF else b
+                    written++
+                    out.write(value)
+                }
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    for (i in off until off + len) write(b[i].toInt())
+                }
+            }
+        }
         override fun setSoTimeout(value: Int) { socket.soTimeout = value }
         override fun getSoTimeout(): Int = socket.soTimeout
         override fun setSoLinger(on: Boolean, linger: Int) = socket.setSoLinger(on, linger)
@@ -111,7 +133,9 @@ class LanTransferEngineTest {
     }
 
     /** One row per transfer, with the same predecessor/checkpoint rules as the durable store. */
-    private class EngineTestStore : TransferSnapshotStore {
+    private class EngineTestStore(
+        private val checkpointFailureAfterBytes: Long = -1L,
+    ) : TransferSnapshotStore {
         private val rows = ConcurrentHashMap<TransferId, TransferSnapshot>()
 
         override fun loadTransfer(transferId: TransferId): StoreReadResult<TransferSnapshot> =
@@ -138,6 +162,10 @@ class LanTransferEngineTest {
             synchronized(rows) {
                 val current = rows[transferId]
                     ?: return StoreResult.Failed(TransferError.PersistenceConflict("missing"))
+                if (checkpointFailureAfterBytes >= 0L && confirmedOffset.value > checkpointFailureAfterBytes) {
+                    // Injected storage-full: the checkpoint cannot be made durable.
+                    return StoreResult.Failed(TransferError.PersistenceConflict("injected-full"))
+                }
                 if (confirmedOffset.value < current.confirmedBytes ||
                     confirmedOffset.value > current.optimisticBytes ||
                     confirmedOffset.value > current.totalBytes
@@ -159,11 +187,14 @@ class LanTransferEngineTest {
         }
     }
 
-    private inner class Harness : AutoCloseable {
+    private inner class Harness(
+        senderFlipByteAt: Long = -1L,
+        receiverCheckpointFailureAfterBytes: Long = -1L,
+    ) : AutoCloseable {
         val directory = root()
         val link = PakeLink()
         val senderStore = EngineTestStore()
-        val receiverStore = EngineTestStore()
+        val receiverStore = EngineTestStore(receiverCheckpointFailureAfterBytes)
         val senderPartials = AppPrivatePartialStore(File(directory, "sender-partials"))
         val receiverPartials = AppPrivatePartialStore(File(directory, "receiver-partials"))
         val receivedDir = File(directory, "received").apply { mkdirs() }
@@ -179,7 +210,7 @@ class LanTransferEngineTest {
             val client = Socket().apply { connect(listener.localSocketAddress, 5_000) }
             val peer = listener.accept()
             listener.close()
-            val left = PlainSocket(client)
+            val left = PlainSocket(client, senderFlipByteAt)
             val right = PlainSocket(peer)
             val secret = ByteArray(32) { 0x0a }
             val leftChannel = DeterministicPairingChannel(
@@ -210,7 +241,14 @@ class LanTransferEngineTest {
             ) { "receiver attach refused" }
         }
 
-        fun spec(transferId: String, fileName: String, data: ByteArray, batch: String = "batch"): LanOutboundSpec {
+        fun spec(
+            transferId: String,
+            fileName: String,
+            data: ByteArray,
+            batch: String = "batch",
+            recipientId: String? = null,
+            expectedSha256Override: Sha256Digest? = null,
+        ): LanOutboundSpec {
             File(directory, fileName).writeBytes(data)
             val source = requireNotNull(FileBackedTransferSources(directory, "engine").create(RelativeTransferPath(fileName)))
             val fingerprint = (source.fingerprint() as SourceFingerprintResult.Available).fingerprint
@@ -223,9 +261,10 @@ class LanTransferEngineTest {
                 mimeType = "application/octet-stream",
                 lastModifiedEpochMillis = null,
                 totalBytes = data.size.toLong(),
-                expectedSha256 = requireNotNull(lanSha256OfSource(source)),
+                expectedSha256 = expectedSha256Override ?: requireNotNull(lanSha256OfSource(source)),
                 source = source,
                 storedFingerprint = fingerprint,
+                recipientId = recipientId?.let { RecipientId(it) },
             )
         }
 
@@ -251,6 +290,9 @@ class LanTransferEngineTest {
             (snapshot.failure?.let { "/$it" } ?: "")
 
     private fun harness(): Harness = Harness().also { harnesses += it }
+
+    private fun harness(senderFlipByteAt: Long, receiverCheckpointFailureAfterBytes: Long): Harness =
+        Harness(senderFlipByteAt, receiverCheckpointFailureAfterBytes).also { harnesses += it }
 
     private fun awaitState(description: String, timeoutMillis: Long = 60_000L, probe: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
@@ -418,4 +460,276 @@ class LanTransferEngineTest {
         assertTrue(h.sender.isOpen())
         assertTrue(h.receiver.isOpen())
     }
+    // ---------------------------------------------------------------- broadcast isolation
+    //
+    // Milestone 9: one sender, two recipients. Each harness below is one recipient's whole
+    // world — its own paired session, engine pair, stores and directories — fed from its own
+    // independently opened handle over its own copy of the same bytes. A fault injected into
+    // one recipient's leg (pause, disconnect, tamper, digest, checkpoint failure, cancel,
+    // source mutation) must fail that leg alone: the other recipient still completes with
+    // byte-identical content, and the failed leg publishes nothing.
+
+    @Test
+    fun broadcastLegsToTwoRecipientsCompleteIdenticalBytesWithRecipientStamps() {
+        val a = harness()
+        val b = harness()
+        val data = bytes(400_000)
+        val specA = a.spec("leg-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("leg-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitCompleted(a.sender, specA.transferId) { a.diagnose(specA.transferId) }
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(a.receiver, specA.transferId) { a.diagnose(specA.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+
+        // Identical bytes at both recipients.
+        assertArrayEquals(data, File(a.receivedDirBack, "shared.bin").readBytes())
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        // Each leg's sender snapshot carries only its own recipient stamp, and the persisted
+        // row (what process death would restore) carries it too.
+        assertEquals(RecipientId("peer-a"), a.sender.snapshot(specA.transferId)?.recipientId)
+        assertEquals(RecipientId("peer-b"), b.sender.snapshot(specB.transferId)?.recipientId)
+        val persistedA = (a.senderStore.loadTransfer(specA.transferId) as StoreReadResult.Found).value
+        assertEquals(RecipientId("peer-a"), persistedA.recipientId)
+        assertEqualsOutboundOffsetsIndependent(a, b, specA, specB)
+    }
+
+    private fun assertEqualsOutboundOffsetsIndependent(
+        a: Harness, b: Harness, specA: LanOutboundSpec, specB: LanOutboundSpec,
+    ) {
+        // Both legs confirmed the whole file on their own sessions: offsets are per-engine
+        // facts, and neither leg borrowed the other's progress.
+        assertEquals(specA.totalBytes, a.sender.snapshot(specA.transferId)?.confirmedBytes)
+        assertEquals(specB.totalBytes, b.sender.snapshot(specB.transferId)?.confirmedBytes)
+        assertEquals(specA.transferId, a.sender.snapshot(specA.transferId)?.transferId)
+        assertEquals(specB.transferId, b.sender.snapshot(specB.transferId)?.transferId)
+    }
+
+    @Test
+    fun plainOneToOneSpecCarriesNoRecipientStamp() {
+        val h = harness()
+        val spec = h.spec("plain-file", "plain.bin", bytes(10_000))
+        runBlocking { assertEquals(LanTransferCommandResult.Done, h.sender.enqueueOutbound(spec)) }
+        awaitState("sender snapshot exists") { h.sender.snapshot(spec.transferId) != null }
+        assertEquals(null, h.sender.snapshot(spec.transferId)?.recipientId)
+        awaitCompleted(h.receiver, spec.transferId) { h.diagnose(spec.transferId) }
+    }
+
+    @Test
+    fun pausingOneBroadcastLegDoesNotPauseTheOther() {
+        val a = harness()
+        val b = harness()
+        val data = bytes(600_000)
+        val specA = a.spec("pause-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("pause-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitState("A receiver progressed") {
+            (a.receiver.snapshot(specA.transferId)?.confirmedBytes ?: 0L) >= 65_536L
+        }
+        runBlocking { assertEquals(LanTransferCommandResult.Done, a.sender.pause(specA.transferId)) }
+        awaitState("A sender paused") { a.sender.snapshot(specA.transferId)?.state == TransferState.PAUSED_LOCAL }
+        awaitState("A receiver paused") { a.receiver.snapshot(specA.transferId)?.state == TransferState.PAUSED_REMOTE }
+        val confirmedAtPause = a.receiver.snapshot(specA.transferId)?.confirmedBytes ?: 0L
+        assertTrue(confirmedAtPause > 0L)
+
+        // B is untouched by A's pause and completes outright.
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        // A stayed exactly where it was held while B finished beside it.
+        Thread.sleep(300L)
+        assertEquals(confirmedAtPause, a.receiver.snapshot(specA.transferId)?.confirmedBytes)
+        assertEquals(TransferState.PAUSED_LOCAL, a.sender.snapshot(specA.transferId)?.state)
+
+        runBlocking { assertEquals(LanTransferCommandResult.Done, a.sender.resume(specA.transferId)) }
+        awaitCompleted(a.receiver, specA.transferId) { a.diagnose(specA.transferId) }
+        assertArrayEquals(data, File(a.receivedDirBack, "shared.bin").readBytes())
+    }
+
+    @Test
+    fun disconnectingOneRecipientDoesNotDisturbTheOther() {
+        val a = harness()
+        val b = harness()
+        val data = bytes(900_000)
+        val specA = a.spec("drop-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("drop-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitState("A receiver progressed") {
+            (a.receiver.snapshot(specA.transferId)?.confirmedBytes ?: 0L) >= 65_536L
+        }
+        // A's phone goes away mid-flight: its engine session is torn down.
+        a.sender.close()
+
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        // A's leg never completed and nothing was published at A.
+        val persistedA = (a.senderStore.loadTransfer(specA.transferId) as? StoreReadResult.Found)?.value
+        assertFalse("A persisted leg is not completed", persistedA?.state == TransferState.COMPLETED)
+        assertFalse("A published nothing", File(a.receivedDirBack, "shared.bin").exists())
+    }
+
+    @Test
+    fun finalDigestFailureOnOneLegCompletesNeitherFalselyNorTheOtherFalsely() {
+        val a = harness()
+        val b = harness()
+        val data = bytes(200_000)
+        val wrongDigest = Sha256Digest(ByteArray(32) { 0x5A })
+        val specA = a.spec(
+            "digest-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a",
+            expectedSha256Override = wrongDigest,
+        )
+        val specB = b.spec("digest-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        awaitState("A leg reaches a failed state") {
+            fun failed(session: LanTransferSession) =
+                session.snapshot(specA.transferId)?.state?.let {
+                    it.isTerminal || it == TransferState.FAILED_RETRYABLE
+                } == true
+            failed(a.sender) || failed(a.receiver) || !a.sender.isOpen() || !a.receiver.isOpen()
+        }
+        assertFalse(
+            "A never falsely completed",
+            a.receiver.snapshot(specA.transferId)?.state == TransferState.COMPLETED,
+        )
+        assertFalse("A published nothing unverified", File(a.receivedDirBack, "shared.bin").exists())
+    }
+
+    @Test
+    fun tamperedChunkOnOneLegFailsOnlyThatLeg() {
+        val a = harness(senderFlipByteAt = 100_000L, receiverCheckpointFailureAfterBytes = -1L)
+        val b = harness()
+        val data = bytes(1_000_000)
+        val specA = a.spec("tamper-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("tamper-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        awaitState("A session dies on the tampered record") {
+            !a.sender.isOpen() || !a.receiver.isOpen() ||
+                a.sender.snapshot(specA.transferId)?.isTerminal == true ||
+                a.receiver.snapshot(specA.transferId)?.isTerminal == true
+        }
+        assertFalse(
+            "A never completed on corrupted bytes",
+            a.receiver.snapshot(specA.transferId)?.state == TransferState.COMPLETED,
+        )
+        assertFalse("A published nothing", File(a.receivedDirBack, "shared.bin").exists())
+    }
+
+    @Test
+    fun checkpointFailureOnOneLegLeavesTheOtherComplete() {
+        val a = harness(senderFlipByteAt = -1L, receiverCheckpointFailureAfterBytes = 70_000L)
+        val b = harness()
+        val data = bytes(400_000)
+        val specA = a.spec("full-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("full-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        awaitState("A leg stops at the injected-full checkpoint") {
+            a.receiver.snapshot(specA.transferId)?.state == TransferState.FAILED_RETRYABLE ||
+                a.receiver.snapshot(specA.transferId)?.state == TransferState.FAILED_FINAL ||
+                a.sender.snapshot(specA.transferId)?.isTerminal == true
+        }
+        assertFalse(
+            "A never completed past an undurable checkpoint",
+            a.receiver.snapshot(specA.transferId)?.state == TransferState.COMPLETED,
+        )
+        assertFalse("A published nothing", File(a.receivedDirBack, "shared.bin").exists())
+    }
+
+    @Test
+    fun cancellingOneBroadcastLegLeavesTheOtherToComplete() {
+        val a = harness()
+        val b = harness()
+        val data = bytes(900_000)
+        val specA = a.spec("cancel-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("cancel-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitState("A receiver progressed") {
+            (a.receiver.snapshot(specA.transferId)?.confirmedBytes ?: 0L) >= 65_536L
+        }
+        runBlocking { assertEquals(LanTransferCommandResult.Done, a.sender.cancel(specA.transferId, "user")) }
+        awaitState("A sender cancelled") { a.sender.snapshot(specA.transferId)?.state == TransferState.CANCELLED }
+
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+        assertFalse("A published nothing", File(a.receivedDirBack, "shared.bin").exists())
+    }
+
+    @Test
+    fun sourceMutationWhilePausedFailsSafelyOnThatLegOnly() {
+        val a = harness()
+        val b = harness()
+        val data = bytes(400_000)
+        val specA = a.spec("mutate-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
+        val specB = b.spec("mutate-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
+        runBlocking {
+            assertEquals(LanTransferCommandResult.Done, a.sender.enqueueOutbound(specA))
+            assertEquals(LanTransferCommandResult.Done, b.sender.enqueueOutbound(specB))
+        }
+        awaitState("A receiver progressed") {
+            (a.receiver.snapshot(specA.transferId)?.confirmedBytes ?: 0L) >= 65_536L
+        }
+        runBlocking { assertEquals(LanTransferCommandResult.Done, a.sender.pause(specA.transferId)) }
+        awaitState("A paused") { a.sender.snapshot(specA.transferId)?.state == TransferState.PAUSED_LOCAL }
+
+        // The staged source changes under the paused leg: same length, different bytes,
+        // fresh mtime. The resume must revalidate and refuse rather than stream a mixture.
+        Thread.sleep(50L)
+        File(a.directory, "shared.bin").writeBytes(bytes(400_000).map { (it + 1).toByte() }.toByteArray())
+
+        awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
+        awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
+        assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
+
+        runBlocking { a.sender.resume(specA.transferId) }
+        awaitState("A leg fails after the source changed underneath it") {
+            fun failed(session: LanTransferSession) =
+                session.snapshot(specA.transferId)?.state?.let {
+                    it.isTerminal || it == TransferState.FAILED_RETRYABLE
+                } == true
+            failed(a.sender) || failed(a.receiver)
+        }
+        assertFalse(
+            "A never completed on mutated source",
+            a.receiver.snapshot(specA.transferId)?.state == TransferState.COMPLETED,
+        )
+        assertFalse("A published nothing", File(a.receivedDirBack, "shared.bin").exists())
+    }
+
 }

@@ -120,7 +120,7 @@ public class LanOutboundSpec(
     public val storedFingerprint: SourceFingerprint,
     /**
      * The broadcast recipient this leg belongs to, when it is one leg of a 1-to-N batch.
-     * Stamped into the snapshot at enqueue so Room persists the isolation: a restored leg
+     * Stamped into the snapshot at enqueue so the durable store persists the isolation: a restored leg
      * keeps its recipient grouping without any key or authority being restored. Null for a
      * plain one-to-one send. The engine trusts this value only as a label -- authorization
      * still comes exclusively from this session's own payload authority.

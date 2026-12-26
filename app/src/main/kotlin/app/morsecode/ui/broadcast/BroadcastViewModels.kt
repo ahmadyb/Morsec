@@ -13,7 +13,6 @@ import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.TransferId
 import app.morsecode.navigation.Routes
 import app.morsecode.transfer.LanTransferGateway
-import app.morsecode.transport.lan.payload.LanTransferCommandResult
 import app.morsecode.ui.transfer.TransferActions
 import app.morsecode.ui.transfer.TransferAllLabel
 import app.morsecode.ui.transfer.TransferDirection
@@ -396,7 +395,7 @@ public class BroadcastSenderViewModel @Inject constructor(
     private fun launchFor(
         recipientId: String,
         fileId: String,
-        command: suspend (TransferId) -> LanTransferCommandResult,
+        command: suspend (TransferId) -> Unit,
     ) {
         val transferId = transferIds[DeliveryKey(recipientId, fileId)] ?: return
         viewModelScope.launch { command(transferId) }

@@ -3,13 +3,13 @@ package app.morsecode.ui.broadcast
 import app.morsecode.core.model.DeviceKind
 import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.Peer
+import app.morsecode.core.model.SessionDirection
 import app.morsecode.core.model.TransportKind
 import app.morsecode.core.model.TransferState as CoreTransferState
 import app.morsecode.core.transfer.identity.TransferId
 import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.core.transfer.session.DiscoveredPeer
 import app.morsecode.core.transfer.session.MonotonicClock
-import app.morsecode.core.transfer.session.SessionDirection
 import app.morsecode.transfer.RecipientInfo
 import app.morsecode.transfer.RecipientSessionState
 import app.morsecode.ui.transfer.TransferDirection
