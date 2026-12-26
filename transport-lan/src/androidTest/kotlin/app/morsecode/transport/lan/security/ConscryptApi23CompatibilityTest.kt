@@ -214,38 +214,43 @@ public class ConscryptApi23CompatibilityTest {
                 if (tamperServerFlight) return
                 fail("engine handshake did not converge")
             }
-            if (client.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                engineWrapStep(client, out)?.let { toServer.add(it) }
-            } else if (client.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP ||
-                client.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN
-            ) {
-                if (engineUnwrapStep(client, clientPending, toClient, plain) ==
-                    SSLEngineResult.Status.CLOSED
-                ) {
-                    if (tamperServerFlight) return
-                    fail("client engine closed during honest handshake")
-                }
-            }
-            if (server.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                engineWrapStep(server, out)?.let { flight ->
-                    if (tamperServerFlight && !tampered && flight.isNotEmpty()) {
-                        tampered = true
-                        val copy = flight.copyOf()
-                        val at = copy.size / 2
-                        copy[at] = (copy[at].toInt() xor 0x01).toByte()
-                        toClient.add(copy)
-                    } else {
-                        toClient.add(flight)
+            when (client.handshakeStatus) {
+                SSLEngineResult.HandshakeStatus.NEED_WRAP ->
+                    engineWrapStep(client, out)?.let { toServer.add(it) }
+                SSLEngineResult.HandshakeStatus.FINISHED,
+                SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> Unit
+                else -> {
+                    // NEED_UNWRAP (and its again-variant): consume whatever ciphertext is queued.
+                    if (engineUnwrapStep(client, clientPending, toClient, plain) ==
+                        SSLEngineResult.Status.CLOSED
+                    ) {
+                        if (tamperServerFlight) return
+                        fail("client engine closed during honest handshake")
                     }
                 }
-            } else if (server.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP ||
-                server.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN
-            ) {
-                if (engineUnwrapStep(server, serverPending, toServer, plain) ==
-                    SSLEngineResult.Status.CLOSED
-                ) {
-                    if (tamperServerFlight) return
-                    fail("server engine closed during honest handshake")
+            }
+            when (server.handshakeStatus) {
+                SSLEngineResult.HandshakeStatus.NEED_WRAP ->
+                    engineWrapStep(server, out)?.let { flight ->
+                        if (tamperServerFlight && !tampered && flight.isNotEmpty()) {
+                            tampered = true
+                            val copy = flight.copyOf()
+                            val at = copy.size / 2
+                            copy[at] = (copy[at].toInt() xor 0x01).toByte()
+                            toClient.add(copy)
+                        } else {
+                            toClient.add(flight)
+                        }
+                    }
+                SSLEngineResult.HandshakeStatus.FINISHED,
+                SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> Unit
+                else -> {
+                    if (engineUnwrapStep(server, serverPending, toServer, plain) ==
+                        SSLEngineResult.Status.CLOSED
+                    ) {
+                        if (tamperServerFlight) return
+                        fail("server engine closed during honest handshake")
+                    }
                 }
             }
         }
@@ -255,7 +260,7 @@ public class ConscryptApi23CompatibilityTest {
         out.clear()
         val result = engine.wrap(ByteBuffer.allocate(0), out)
         assertEquals(SSLEngineResult.Status.OK, result.status)
-        if (result.bytesProduced == 0) return null
+        if (result.bytesProduced() == 0) return null
         out.flip()
         val produced = ByteArray(out.remaining())
         out.get(produced)
