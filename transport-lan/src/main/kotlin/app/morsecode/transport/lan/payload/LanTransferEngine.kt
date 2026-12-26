@@ -995,7 +995,7 @@ public class LanTransferSession internal constructor(
                         requestStop()
                         return
                     }
-                    if (!createInboundDelivery(transferId, descriptor)) {
+                    if (!createInboundDelivery(transferId, descriptor, frame.recipientId)) {
                         requestStop()
                         return
                     }
@@ -1015,7 +1015,11 @@ public class LanTransferSession internal constructor(
         }
     }
 
-    private fun createInboundDelivery(transferId: TransferId, descriptor: TransferFileDescriptor): Boolean {
+    private fun createInboundDelivery(
+        transferId: TransferId,
+        descriptor: TransferFileDescriptor,
+        frameRecipientId: RecipientId?,
+    ): Boolean {
         val loaded = try { store.loadTransfer(transferId) } catch (_: Exception) { return false }
         val persisted = (loaded as? StoreReadResult.Found)?.value
         if (persisted != null && persisted.descriptor != descriptor) return false
@@ -1044,8 +1048,14 @@ public class LanTransferSession internal constructor(
                     persisted.batchId, SessionDirection.INBOUND, persisted.descriptor,
                 )
             } else {
+                // The sender stamps its recipient identity on every frame of the leg, and
+                // frame identity includes it: a fresh inbound delivery adopts the stamp from
+                // the wire (its persisted row then carries it for every later incarnation,
+                // which is what the adopt branch above reads back). Without this a broadcast
+                // leg's first payload frame would fail the identity check against a null
+                // stamp the receiver invented for itself.
                 TransferCommand.Enqueue(
-                    logicalSessionId, transferId, null,
+                    logicalSessionId, transferId, frameRecipientId,
                     BatchId("inbound-${delivery.sequence}"), SessionDirection.INBOUND, descriptor,
                 )
             },

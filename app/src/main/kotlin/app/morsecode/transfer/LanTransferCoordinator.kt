@@ -406,6 +406,7 @@ public class LanTransferCoordinator @Inject constructor(
             transferId = TransferId(UUID.randomUUID().toString()),
             batchId = BatchId(UUID.randomUUID().toString()),
             fileId = FileId(UUID.randomUUID().toString()),
+            recipientStamp = null,
         )
     }
 
@@ -462,6 +463,7 @@ public class LanTransferCoordinator @Inject constructor(
                     transferId = TransferId(UUID.randomUUID().toString()),
                     batchId = batchId,
                     fileId = fileId,
+                    recipientStamp = target.recipientId,
                 )
                 if (result == LanTransferCommandResult.Done) enqueued++
             }
@@ -516,6 +518,7 @@ public class LanTransferCoordinator @Inject constructor(
                     transferId = transferId,
                     batchId = BatchId(batchId),
                     fileId = fileId,
+                    recipientStamp = target.recipientId,
                 )
                 if (result == LanTransferCommandResult.Done) deliveries++
             }
@@ -698,6 +701,7 @@ public class LanTransferCoordinator @Inject constructor(
         transferId: TransferId,
         batchId: BatchId,
         fileId: FileId,
+        recipientStamp: RecipientId?,
     ): LanTransferCommandResult {
         val engine = synchronized(lifecycleLock) { session.engine }
             ?: return LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
@@ -713,7 +717,10 @@ public class LanTransferCoordinator @Inject constructor(
             expectedSha256 = leg.expectedSha256,
             source = source,
             storedFingerprint = leg.fingerprint,
-            recipientId = session.recipientId,
+            // Only broadcast legs carry the stamp: it travels on the wire inside frame
+            // identity, so a plain one-to-one send keeps the pre-broadcast wire shape
+            // (null) and still interoperates with peers that predate fan-out.
+            recipientId = recipientStamp,
         )
         val result = engine.enqueueOutbound(spec)
         if (result == LanTransferCommandResult.Done) {
