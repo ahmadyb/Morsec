@@ -126,6 +126,9 @@ public class ConscryptApi23CompatibilityTest {
             if (!clientMode) engine.needClientAuth = true
             engine.enabledProtocols = arrayOf("TLSv1.3")
             Conscrypt.setUseSessionTickets(engine, false)
+            // A fresh engine reports NOT_HANDSHAKING until the handshake is begun; without this the
+            // pump would wait forever for a NEED_WRAP that never arrives.
+            engine.beginHandshake()
             return engine
         }
 
