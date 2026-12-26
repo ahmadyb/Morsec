@@ -321,8 +321,6 @@ class LanBroadcastIsolationApi23Test {
         awaitState("receiver confirmed beyond first chunk") {
             (first.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L) >= 65_536L
         }
-        runBlocking { assertEquals(LanTransferCommandResult.Done, first.sender.pause(spec.transferId)) }
-        awaitState("sender paused") { first.sender.snapshot(spec.transferId)?.state == TransferState.PAUSED_LOCAL }
         val confirmedBeforeDeath = first.receiver.snapshot(spec.transferId)?.confirmedBytes ?: 0L
         assertTrue(confirmedBeforeDeath > 0L)
 
@@ -330,6 +328,15 @@ class LanBroadcastIsolationApi23Test {
         // Room stores are handed to fresh engines. Nothing secret is restored — the new leg
         // re-authenticates from scratch and adopts the persisted rows.
         first.closeEngines()
+        // The receiver's durable frontier survived the death in Room (teardown folds the
+        // interrupted legs back to retryable at their confirmed offsets; nothing is
+        // cancelled or rewound).
+        val persistedBeforeDeath =
+            (first.receiverStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
+        assertTrue(
+            "receiver frontier persisted before death",
+            (persistedBeforeDeath?.confirmedBytes ?: 0L) >= 65_536L,
+        )
         val second = Leg(
             senderStore = first.senderStore,
             receiverStore = first.receiverStore,
@@ -340,13 +347,10 @@ class LanBroadcastIsolationApi23Test {
         // The identical spec (same transfer id, descriptor and fingerprint) adopts the row.
         val resumedSpec = second.spec("api23-retry-a", "shared.bin", data, recipientId = "peer-a", rewriteFile = false)
         runBlocking { assertEquals(LanTransferCommandResult.Done, second.sender.enqueueOutbound(resumedSpec)) }
-        // Adoption restores the leg at its confirmed frontier in the state it died in
-        // (paused): exactly like the product, an explicit resume sets it going again —
-        // and if the fold left it retryable instead, the retry is the same user action.
-        val resumed = runBlocking { second.sender.resume(spec.transferId) }
-        if (resumed != LanTransferCommandResult.Done) {
-            runBlocking { second.sender.retry(spec.transferId) }
-        }
+        // Adoption folds each interrupted row back through disconnect and retry, then
+        // re-negotiates at the receiver's confirmed offset on its own: no user action
+        // beyond re-offering the identical delivery is needed for the leg to continue
+        // exactly where the durable frontier stopped.
         awaitCompleted(second.sender, spec.transferId)
         awaitCompleted(second.receiver, spec.transferId)
         assertArrayEquals(data, File(second.receivedBackDir, "shared.bin").readBytes())

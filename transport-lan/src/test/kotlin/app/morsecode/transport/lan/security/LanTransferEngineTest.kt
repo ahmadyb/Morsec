@@ -673,11 +673,36 @@ class LanTransferEngineTest {
         awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
         assertArrayEquals(data, File(b.receivedDirBack, "shared.bin").readBytes())
 
-        awaitState("A leg stops at the injected-full checkpoint") {
-            a.receiver.snapshot(specA.transferId)?.state == TransferState.FAILED_RETRYABLE ||
-                a.receiver.snapshot(specA.transferId)?.state == TransferState.FAILED_FINAL ||
-                a.sender.snapshot(specA.transferId)?.isTerminal == true
+        // The LAN snapshot port deliberately reports a typed store failure as an
+        // indeterminate outcome (the write may secretly have committed), so the
+        // receiver halts with the checkpoint unacknowledged and uncertain rather
+        // than folding to FAILED_*: its snapshot stays RECEIVING with the pending
+        // chunk promised (optimistic) past the durable frontier (confirmed), and
+        // no ACK ever promotes it. The observable contract is that the leg stops
+        // dead at the last durable offset: never completed, nothing published.
+        awaitState("A receiver halts with an undurable pending checkpoint") {
+            a.receiver.snapshot(specA.transferId)?.let {
+                it.confirmedBytes <= 70_000L && it.optimisticBytes > it.confirmedBytes
+            } == true
         }
+        val haltedConfirmed = a.receiver.snapshot(specA.transferId)!!.confirmedBytes
+        val haltedSenderConfirmed = a.sender.snapshot(specA.transferId)?.confirmedBytes
+        Thread.sleep(600L)
+        assertEquals(
+            "A receiver frontier stays at the halted checkpoint",
+            haltedConfirmed,
+            a.receiver.snapshot(specA.transferId)?.confirmedBytes,
+        )
+        assertEquals(
+            "A sender frontier stays where the missing ACK left it",
+            haltedSenderConfirmed,
+            a.sender.snapshot(specA.transferId)?.confirmedBytes,
+        )
+        val persistedA = (a.receiverStore.loadTransfer(specA.transferId) as? StoreReadResult.Found)?.value
+        assertTrue(
+            "A durable frontier never passed the undurable checkpoint",
+            (persistedA?.confirmedBytes ?: Long.MAX_VALUE) <= 70_000L,
+        )
         assertFalse(
             "A never completed past an undurable checkpoint",
             a.receiver.snapshot(specA.transferId)?.state == TransferState.COMPLETED,

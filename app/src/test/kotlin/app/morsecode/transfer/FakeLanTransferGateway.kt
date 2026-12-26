@@ -10,7 +10,7 @@ import app.morsecode.core.transfer.identity.BatchId
 import app.morsecode.core.transfer.identity.ChunkSize
 import app.morsecode.core.transfer.identity.FileId
 import app.morsecode.core.transfer.identity.ProtocolVersion
-import app.morsecode.core.transfer.identity.PeerInstanceId
+import app.morsecode.core.transfer.session.PeerInstanceId
 import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import app.morsecode.core.transfer.identity.SessionId
