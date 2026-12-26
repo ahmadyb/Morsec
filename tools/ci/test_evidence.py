@@ -43,6 +43,7 @@ JVM_4R_FLOORS = {
     ("core-transfer", "app.morsecode.core.transfer.runtime.SingleFileRuntimeTest"): 45,
     ("core-storage", "app.morsecode.core.storage.transfer.SingleFileTypedReaderRuntimeTest"): 3,
     ("transport-lan", "app.morsecode.transport.lan.security.Slice4bCompositionTest"): 23,
+    ("transport-lan", "app.morsecode.transport.lan.security.pairing.M10aEngineBytePipeFeasibilityTest"): 11,
 }
 API23_REQUIRED_MODULES = frozenset({"transport-lan", "core-storage", "core-data", "app"})
 # These fixed, non-identifying messages are logged only after their device
@@ -68,7 +69,7 @@ API23_FLOORS = {
     ("core-storage", "app.morsecode.core.storage.transfer.StorageDestinationApi23Test"): 8,
     ("core-data", "app.morsecode.core.data.db.RoomStorageApi23Test"): 6,
     ("transport-lan", "app.morsecode.transport.lan.ControlEstablishmentCapacityTest"): 1,
-    ("transport-lan", "app.morsecode.transport.lan.security.ConscryptApi23CompatibilityTest"): 1,
+    ("transport-lan", "app.morsecode.transport.lan.security.ConscryptApi23CompatibilityTest"): 2,
     ("transport-lan", "app.morsecode.transport.lan.security.HostileSecureSessionApi23Test"): 11,
     ("transport-lan", "app.morsecode.transport.lan.security.LanMultiplexedRecordChannelApi23Test"): 7,
     ("transport-lan", "app.morsecode.transport.lan.security.SecureLanPairingCoordinatorApi23Test"): 9,

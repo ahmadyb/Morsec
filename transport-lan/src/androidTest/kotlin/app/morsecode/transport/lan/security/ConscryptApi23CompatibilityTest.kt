@@ -9,10 +9,17 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.nio.ByteBuffer
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLEngineResult
+import org.conscrypt.Conscrypt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -93,5 +100,216 @@ public class ConscryptApi23CompatibilityTest {
             try { server.close() } catch (_: Exception) { }
             executor.shutdownNow()
         }
+    }
+
+    /**
+     * Milestone 10A feasibility proof: the pinned Conscrypt 2.7.0 `SSLEngine` exporter — the overload
+     * a byte-pipe transport would use — agrees on both sides of one engine handshake, refuses (null)
+     * before the handshake finishes, carries application data after it, and never finishes a
+     * tampered handshake. The socket overload is already proven above; both delegate to the same
+     * engine exporter native call, which this test exercises directly on API 23.
+     */
+    @Test
+    public fun bundledConscryptEngineExporterWorksOverBytePipeOnApi23() {
+        val random = SecureRandom()
+        val factory = ConscryptPairingCryptoFactory(random)
+        val clientKeys = factory.generateEphemeralKeyPair()
+        val clientCert = factory.constructEphemeralCertificate(clientKeys)
+        val clientContext = factory.createTlsContext(clientKeys, clientCert)
+        val serverKeys = factory.generateEphemeralKeyPair()
+        val serverCert = factory.constructEphemeralCertificate(serverKeys)
+        val serverContext = factory.createTlsContext(serverKeys, serverCert)
+
+        fun engine(context: javax.net.ssl.SSLContext, clientMode: Boolean): SSLEngine {
+            val engine = context.createSSLEngine("localhost", 4433)
+            engine.useClientMode = clientMode
+            if (!clientMode) engine.needClientAuth = true
+            engine.enabledProtocols = arrayOf("TLSv1.3")
+            Conscrypt.setUseSessionTickets(engine, false)
+            return engine
+        }
+
+        val label = "EXPORTER-MORSEC-M10A-ENGINE-TEST"
+        val context = ByteArray(32) { (it + 3).toByte() }
+        try {
+            val clientEngine = engine(clientContext, clientMode = true)
+            val serverEngine = engine(serverContext, clientMode = false)
+            assertTrue(Conscrypt.isConscrypt(clientEngine))
+            assertTrue(Conscrypt.isConscrypt(serverEngine))
+
+            // Before either handshake finishes the exporter refuses with null on both sides; it
+            // never returns improvised material a caller could key from.
+            assertNull(Conscrypt.exportKeyingMaterial(clientEngine, label, context, 32))
+            assertNull(Conscrypt.exportKeyingMaterial(serverEngine, label, context, 32))
+
+            driveEngineHandshake(clientEngine, serverEngine, tamperServerFlight = false)
+
+            assertEquals(SSLEngine.HandshakeStatus.FINISHED, clientEngine.handshakeStatus)
+            assertEquals(SSLEngine.HandshakeStatus.FINISHED, serverEngine.handshakeStatus)
+            assertEquals("TLSv1.3", clientEngine.session.protocol)
+            assertEquals("TLSv1.3", serverEngine.session.protocol)
+            assertEquals(1, clientEngine.session.peerCertificates.size)
+            assertEquals(1, serverEngine.session.peerCertificates.size)
+
+            val clientMaterial = Conscrypt.exportKeyingMaterial(clientEngine, label, context, 32)
+            val serverMaterial = Conscrypt.exportKeyingMaterial(serverEngine, label, context, 32)
+            assertNotNull(clientMaterial)
+            assertNotNull(serverMaterial)
+            assertArrayEquals(clientMaterial, serverMaterial)
+
+            // Application data wraps and unwraps over the engine once the handshake has finished:
+            // the protected-record carrier a byte-pipe transport would pump.
+            val appData = "m10a-engine-app-data".toByteArray(Charsets.US_ASCII)
+            val wrapped = engineWrap(clientEngine, appData)
+            val opened = engineUnwrap(serverEngine, wrapped)
+            assertArrayEquals(appData, opened)
+
+            // One flipped byte in the server flight must refuse the handshake: it never finishes
+            // and the exporter stays null, so no key material exists to key records from.
+            val badClient = engine(clientContext, clientMode = true)
+            val badServer = engine(serverContext, clientMode = false)
+            var refused = false
+            try {
+                driveEngineHandshake(badClient, badServer, tamperServerFlight = true)
+            } catch (_: SSLHandshakeException) {
+                refused = true
+            }
+            if (!refused) {
+                assertTrue(
+                    "tampered handshake must not finish on both sides",
+                    badClient.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED ||
+                        badServer.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED,
+                )
+            }
+            assertNull(Conscrypt.exportKeyingMaterial(badClient, label, context, 32))
+            assertNull(Conscrypt.exportKeyingMaterial(badServer, label, context, 32))
+        } finally {
+            context.fill(0)
+        }
+    }
+
+    /**
+     * Pumps two engines against each other through in-memory chunks until both report FINISHED.
+     * Each wrap becomes one chunk; each unwrap consumes chunk bytes and keeps any unconsumed
+     * remainder for the next step, exactly the buffer discipline a byte pipe must keep. Bounded:
+     * a handshake that does not converge within the guard fails instead of spinning.
+     */
+    private fun driveEngineHandshake(
+        client: SSLEngine,
+        server: SSLEngine,
+        tamperServerFlight: Boolean,
+    ) {
+        val toServer = mutableListOf<ByteArray>()
+        val toClient = mutableListOf<ByteArray>()
+        val clientPending = ByteBuffer.allocate(256 * 1024)
+        val serverPending = ByteBuffer.allocate(256 * 1024)
+        val plain = ByteBuffer.allocate(64 * 1024)
+        val out = ByteBuffer.allocate(256 * 1024)
+        var tampered = false
+        var guard = 0
+        while (client.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED ||
+            server.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED
+        ) {
+            if (++guard > 512) {
+                if (tamperServerFlight) return
+                fail("engine handshake did not converge")
+            }
+            if (client.handshakeStatus == SSLEngine.HandshakeStatus.NEED_WRAP) {
+                engineWrapStep(client, out)?.let { toServer.add(it) }
+            } else if (client.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP ||
+                client.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP_AGAIN
+            ) {
+                if (engineUnwrapStep(client, clientPending, toClient, plain) ==
+                    SSLEngineResult.Status.CLOSED
+                ) {
+                    if (tamperServerFlight) return
+                    fail("client engine closed during honest handshake")
+                }
+            }
+            if (server.handshakeStatus == SSLEngine.HandshakeStatus.NEED_WRAP) {
+                engineWrapStep(server, out)?.let { flight ->
+                    if (tamperServerFlight && !tampered && flight.isNotEmpty()) {
+                        tampered = true
+                        val copy = flight.copyOf()
+                        val at = copy.size / 2
+                        copy[at] = (copy[at].toInt() xor 0x01).toByte()
+                        toClient.add(copy)
+                    } else {
+                        toClient.add(flight)
+                    }
+                }
+            } else if (server.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP ||
+                server.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP_AGAIN
+            ) {
+                if (engineUnwrapStep(server, serverPending, toServer, plain) ==
+                    SSLEngineResult.Status.CLOSED
+                ) {
+                    if (tamperServerFlight) return
+                    fail("server engine closed during honest handshake")
+                }
+            }
+        }
+    }
+
+    private fun engineWrapStep(engine: SSLEngine, out: ByteBuffer): ByteArray? {
+        out.clear()
+        val result = engine.wrap(ByteBuffer.allocate(0), out)
+        assertEquals(SSLEngineResult.Status.OK, result.status)
+        if (result.bytesProduced == 0) return null
+        out.flip()
+        val produced = ByteArray(out.remaining())
+        out.get(produced)
+        return produced
+    }
+
+    private fun engineUnwrapStep(
+        engine: SSLEngine,
+        pending: ByteBuffer,
+        queue: MutableList<ByteArray>,
+        plain: ByteBuffer,
+    ): SSLEngineResult.Status {
+        // pending is kept in write mode between steps, unconsumed bytes at the front.
+        if (pending.position() == 0 && queue.isNotEmpty()) {
+            pending.put(queue.removeAt(0))
+        } else if (queue.isNotEmpty() && pending.remaining() > 0) {
+            // Append more ciphertext only when the buffer has room beyond the remainder.
+            val chunk = queue.first()
+            if (chunk.size <= pending.remaining()) {
+                queue.removeAt(0)
+                pending.put(chunk)
+            }
+        }
+        if (pending.position() == 0) return SSLEngineResult.Status.BUFFER_UNDERFLOW
+        pending.flip()
+        plain.clear()
+        val result = engine.unwrap(pending, plain)
+        pending.compact()
+        if (result.status == SSLEngineResult.Status.BUFFER_UNDERFLOW ||
+            result.status == SSLEngineResult.Status.CLOSED
+        ) {
+            return result.status
+        }
+        assertEquals(SSLEngineResult.Status.OK, result.status)
+        return result.status
+    }
+
+    private fun engineWrap(engine: SSLEngine, plaintext: ByteArray): ByteArray {
+        val dst = ByteBuffer.allocate(64 * 1024)
+        val result = engine.wrap(ByteBuffer.wrap(plaintext), dst)
+        assertEquals(SSLEngineResult.Status.OK, result.status)
+        dst.flip()
+        val produced = ByteArray(dst.remaining())
+        dst.get(produced)
+        return produced
+    }
+
+    private fun engineUnwrap(engine: SSLEngine, ciphertext: ByteArray): ByteArray {
+        val dst = ByteBuffer.allocate(64 * 1024)
+        val result = engine.unwrap(ByteBuffer.wrap(ciphertext), dst)
+        assertEquals(SSLEngineResult.Status.OK, result.status)
+        dst.flip()
+        val opened = ByteArray(dst.remaining())
+        dst.get(opened)
+        return opened
     }
 }
