@@ -29,7 +29,7 @@ class BroadcastRouteTest {
 
     @Test
     fun `the sender's route carries the chosen phones`() {
-        assertEquals("broadcast/sender?chosen=r,p", Routes.broadcastSender("r,p"))
+        assertEquals("broadcast/sender?chosen=${BroadcastFixtures.ravi.peerId},${BroadcastFixtures.pixel.peerId}", Routes.broadcastSender("${BroadcastFixtures.ravi.peerId},${BroadcastFixtures.pixel.peerId}"))
         assertEquals("broadcast/sender?chosen=", Routes.broadcastSender(""))
         assertEquals(
             "the argument is named where the pattern names it",
@@ -74,7 +74,7 @@ class BroadcastRouteTest {
 
     @Test
     fun `a token naming a device the picker cannot offer is not obeyed`() {
-        val route = Routes.broadcastSender("r,o")
+        val route = Routes.broadcastSender("${BroadcastFixtures.ravi.peerId},${BroadcastFixtures.laptop.peerId}")
         val token = route.substringAfter("chosen=")
 
         assertEquals(

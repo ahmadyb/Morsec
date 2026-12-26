@@ -273,9 +273,10 @@ class BroadcastScreensTest {
         // nothing measured is a number this app does not print.
         composeTestRule.onNodeWithText("combined throughput", substring = true).assertDoesNotExist()
 
-        // The tiles sit under the counts in the same card; walking to the last of them brings
-        // the row into the viewport. StatTile draws its label upper-cased, so that is the text.
-        scrollTo("636 MB")
+        // The tiles sit under the counts in the same card; walking to the first tile's
+        // label brings the whole row into the viewport. StatTile draws its label
+        // upper-cased, so that is the text.
+        scrollTo("PHONES")
         composeTestRule.onNodeWithText("PHONES").assertIsDisplayed()
         composeTestRule.onNodeWithText("FILES EACH").assertIsDisplayed()
         composeTestRule.onNodeWithText("TO SEND MB").assertIsDisplayed()

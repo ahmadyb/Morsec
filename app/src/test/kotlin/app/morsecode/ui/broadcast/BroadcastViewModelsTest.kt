@@ -136,7 +136,7 @@ class BroadcastViewModelsTest {
 
     @Test
     fun `a restored picker thrown a phone it never offered ignores it`() {
-        val saved = SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to "r,ghost,p"))
+        val saved = SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to "${BroadcastFixtures.ravi.peerId},ghost,${BroadcastFixtures.pixel.peerId}"))
 
         val restored = BroadcastPickerViewModel(saved, formatters, pickerGateway())
 
@@ -230,7 +230,7 @@ class BroadcastViewModelsTest {
 
         assertEquals(
             "the retry was routed to Samsung's leg of the live file, and only that leg",
-            listOf(app.morsecode.core.transfer.identity.TransferId("t-s-a1")),
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-${BroadcastFixtures.samsung.peerId}-a1")),
             gateway.retriedIds,
         )
         val after = viewModel.state.value.files.first { it.file.id == live }.recipients
@@ -253,7 +253,7 @@ class BroadcastViewModelsTest {
 
         viewModel.pause(recipientId = BroadcastFixtures.ravi.peerId, fileId = live)
         assertEquals(
-            listOf(app.morsecode.core.transfer.identity.TransferId("t-r-a1")),
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-${BroadcastFixtures.ravi.peerId}-a1")),
             gateway.pausedIds,
         )
         val liveRow = viewModel.state.value.files.first { it.file.id == live }.recipients.first()
@@ -262,13 +262,13 @@ class BroadcastViewModelsTest {
 
         viewModel.resume(recipientId = BroadcastFixtures.ravi.peerId, fileId = live)
         assertEquals(
-            listOf(app.morsecode.core.transfer.identity.TransferId("t-r-a1")),
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-${BroadcastFixtures.ravi.peerId}-a1")),
             gateway.resumedIds,
         )
 
         viewModel.cancel(recipientId = BroadcastFixtures.samsung.peerId, fileId = holiday)
         assertEquals(
-            listOf(app.morsecode.core.transfer.identity.TransferId("t-s-v1")),
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-${BroadcastFixtures.samsung.peerId}-v1")),
             gateway.cancelledIds,
         )
     }
@@ -293,7 +293,7 @@ class BroadcastViewModelsTest {
         )
         assertTrue(
             "every pause went to a leg of this broadcast",
-            gateway.pausedIds.all { it.value.startsWith("t-r-") || it.value.startsWith("t-p-") },
+            gateway.pausedIds.all { it.value.startsWith("t-${BroadcastFixtures.ravi.peerId}-") || it.value.startsWith("t-${BroadcastFixtures.pixel.peerId}-") },
         )
     }
 
@@ -386,7 +386,7 @@ class BroadcastViewModelsTest {
         )
         assertEquals(
             "and the rows are this phone's files, in the batch's order",
-            listOf("s_$holiday", "s_$photo", "s_$live"),
+            listOf("${BroadcastFixtures.samsung.peerId}_$holiday", "${BroadcastFixtures.samsung.peerId}_$photo", "${BroadcastFixtures.samsung.peerId}_$live"),
             state.rows.map { it.item.id },
         )
     }
@@ -467,7 +467,7 @@ class BroadcastViewModelsTest {
         assertTrue(viewModel.state.value.rows.any { it.item.state == TransferState.PAUSED })
         assertEquals(
             "only Ravi's moving leg was addressed — Samsung's held leg was not the control's business",
-            listOf(app.morsecode.core.transfer.identity.TransferId("t-r-a1")),
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-${BroadcastFixtures.ravi.peerId}-a1")),
             gateway.pausedIds,
         )
     }
@@ -577,7 +577,7 @@ class BroadcastViewModelsTest {
         var now = 0L
         val sampler = BroadcastSpeedSampler(MonotonicClock { now })
         val gateway = gatewayWith()
-        val snapshot = gateway.snapshots.value.values.first { it.transferId.value == "t-r-a1" }
+        val snapshot = gateway.snapshots.value.values.first { it.transferId.value == "t-${BroadcastFixtures.ravi.peerId}-a1" }
 
         assertEquals("the first sighting is a sample, not a speed", 0L, sampler.speedOf(snapshot))
 

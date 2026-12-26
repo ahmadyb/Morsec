@@ -325,7 +325,7 @@ class EvidenceGateTest(unittest.TestCase):
         self.assertTrue(gate.API23_REQUIRED_MODULES.issubset(device))
         for (module, classname), floor in gate.API23_FLOORS.items():
             self.assertGreaterEqual(sum(cls == classname for cls, _ in device[module]), floor)
-        self.assertEqual(110, sum(gate.API23_FLOORS.values()))
+        self.assertEqual(117, sum(gate.API23_FLOORS.values()))
 
 
 def make_xml(cases: list[tuple[str, str]]) -> str:

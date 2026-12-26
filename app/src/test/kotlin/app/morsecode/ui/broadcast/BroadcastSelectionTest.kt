@@ -130,7 +130,7 @@ class BroadcastSelectionTest {
 
     @Test
     fun `a token naming a device that is no longer offered is not trusted`() {
-        val restored = BroadcastSelection.fromToken(discovered, "r,gone,p,laptop")
+        val restored = BroadcastSelection.fromToken(discovered, "${BroadcastFixtures.ravi.peerId},gone,${BroadcastFixtures.pixel.peerId},${BroadcastFixtures.laptop.peerId}")
 
         assertEquals(
             "a phone that has gone away, and a device that was never a recipient, are dropped",
