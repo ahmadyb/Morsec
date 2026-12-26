@@ -144,8 +144,8 @@ public class ConscryptApi23CompatibilityTest {
 
             driveEngineHandshake(clientEngine, serverEngine, tamperServerFlight = false)
 
-            assertEquals(SSLEngine.HandshakeStatus.FINISHED, clientEngine.handshakeStatus)
-            assertEquals(SSLEngine.HandshakeStatus.FINISHED, serverEngine.handshakeStatus)
+            assertEquals(SSLEngineResult.HandshakeStatus.FINISHED, clientEngine.handshakeStatus)
+            assertEquals(SSLEngineResult.HandshakeStatus.FINISHED, serverEngine.handshakeStatus)
             assertEquals("TLSv1.3", clientEngine.session.protocol)
             assertEquals("TLSv1.3", serverEngine.session.protocol)
             assertEquals(1, clientEngine.session.peerCertificates.size)
@@ -177,8 +177,8 @@ public class ConscryptApi23CompatibilityTest {
             if (!refused) {
                 assertTrue(
                     "tampered handshake must not finish on both sides",
-                    badClient.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED ||
-                        badServer.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED,
+                    badClient.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED ||
+                        badServer.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED,
                 )
             }
             assertNull(Conscrypt.exportKeyingMaterial(badClient, label, context, 32))
@@ -207,17 +207,17 @@ public class ConscryptApi23CompatibilityTest {
         val out = ByteBuffer.allocate(256 * 1024)
         var tampered = false
         var guard = 0
-        while (client.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED ||
-            server.handshakeStatus != SSLEngine.HandshakeStatus.FINISHED
+        while (client.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED ||
+            server.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED
         ) {
             if (++guard > 512) {
                 if (tamperServerFlight) return
                 fail("engine handshake did not converge")
             }
-            if (client.handshakeStatus == SSLEngine.HandshakeStatus.NEED_WRAP) {
+            if (client.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
                 engineWrapStep(client, out)?.let { toServer.add(it) }
-            } else if (client.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP ||
-                client.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP_AGAIN
+            } else if (client.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP ||
+                client.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN
             ) {
                 if (engineUnwrapStep(client, clientPending, toClient, plain) ==
                     SSLEngineResult.Status.CLOSED
@@ -226,7 +226,7 @@ public class ConscryptApi23CompatibilityTest {
                     fail("client engine closed during honest handshake")
                 }
             }
-            if (server.handshakeStatus == SSLEngine.HandshakeStatus.NEED_WRAP) {
+            if (server.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
                 engineWrapStep(server, out)?.let { flight ->
                     if (tamperServerFlight && !tampered && flight.isNotEmpty()) {
                         tampered = true
@@ -238,8 +238,8 @@ public class ConscryptApi23CompatibilityTest {
                         toClient.add(flight)
                     }
                 }
-            } else if (server.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP ||
-                server.handshakeStatus == SSLEngine.HandshakeStatus.NEED_UNWRAP_AGAIN
+            } else if (server.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP ||
+                server.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN
             ) {
                 if (engineUnwrapStep(server, serverPending, toServer, plain) ==
                     SSLEngineResult.Status.CLOSED

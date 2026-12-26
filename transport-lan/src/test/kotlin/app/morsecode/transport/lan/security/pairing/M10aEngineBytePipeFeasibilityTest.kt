@@ -15,7 +15,7 @@ import app.morsecode.core.transfer.identity.SessionId
 import app.morsecode.core.transfer.identity.TransferId
 import app.morsecode.core.transfer.protocol.FrameCodec
 import app.morsecode.core.transfer.protocol.FrameDecodeResult
-import app.morsecode.transport.lan.security.AuthenticatedControlChannel
+import app.morsecode.transport.lan.security.AuthenticatedControlAuthority
 import app.morsecode.core.transfer.session.SecureRecordAead
 import app.morsecode.core.transfer.session.SecureRecordCodec
 import app.morsecode.core.transfer.session.SecureRecordDirection
@@ -278,7 +278,9 @@ public class M10aEngineBytePipeFeasibilityTest {
         return results.first { it.first }.second to results.first { !it.first }.second
     }
 
-    private fun authenticatedPair(link: Link): Pair<AuthenticatedControlChannel, AuthenticatedControlChannel> {
+    private fun authenticatedPair(
+        link: Link,
+    ): Pair<AuthenticatedControlAuthority.AuthenticatedControlChannel, AuthenticatedControlAuthority.AuthenticatedControlChannel> {
         val (initOutcome, respOutcome) = runPairing(link)
         assertTrue("initiator authenticated: $initOutcome", initOutcome is PakeSessionOutcome.Authenticated)
         assertTrue("responder authenticated: $respOutcome", respOutcome is PakeSessionOutcome.Authenticated)
