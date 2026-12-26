@@ -573,6 +573,8 @@
     <string name="broadcast_refresh">Refresh</string>
     <string name="broadcast_rescanning">Rescanning…</string>
     <string name="broadcast_pick_hint">Each phone gets its own session.</string>
+    <string name="broadcast_pick_needs_file">Add at least one file to broadcast.</string>
+    <string name="broadcast_start_failed">No phone could be reached. Make sure each phone is awake on the same network, then try again.</string>
     <plurals name="broadcast_pick_more">
         <item quantity="one">Pick at least two phones to broadcast — %1$d more.</item>
         <item quantity="other">Pick at least two phones to broadcast — %1$d more.</item>

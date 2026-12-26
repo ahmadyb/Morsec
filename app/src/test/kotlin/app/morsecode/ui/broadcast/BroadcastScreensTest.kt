@@ -2,6 +2,7 @@ package app.morsecode.ui.broadcast
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,9 +30,11 @@ import app.morsecode.core.model.MorseFormatters
 import app.morsecode.core.model.ThemeMode
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.FakeLanTransferGateway
 import app.morsecode.ui.TestLifecycleOwner
 import app.morsecode.ui.transfer.TransferAllLabel
 import app.morsecode.ui.transfer.TransferKindTagPrefix
+import app.morsecode.ui.transfer.TransferState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -266,7 +269,9 @@ class BroadcastScreensTest {
         scrollTo("Broadcasting to 3 phones")
         composeTestRule.onNodeWithText("Broadcasting to 3 phones").assertIsDisplayed()
         composeTestRule.onNodeWithText("1 sending · 1 paused · 1 failed").assertIsDisplayed()
-        composeTestRule.onNodeWithText("combined throughput 4.8 MB/s").assertIsDisplayed()
+        // No throughput line: the live sampler has only just seen these legs, and a speed
+        // nothing measured is a number this app does not print.
+        composeTestRule.onNodeWithText("combined throughput", substring = true).assertDoesNotExist()
 
         // The tiles sit under the counts in the same card; walking to the last of them brings
         // the row into the viewport. StatTile draws its label upper-cased, so that is the text.
@@ -302,26 +307,27 @@ class BroadcastScreensTest {
 
         val live = viewModel.state.value.files.first { it.file.id == BroadcastFixtures.live.id }
         assertEquals(
-            "the failed phone restarts from nothing; the phones beside it keep what they had",
-            listOf("33%", "100%", ""),
+            "the failed phone re-queues at the frontier it had confirmed; the phones beside " +
+                "it keep what they had, percent included",
+            listOf("33%", "100%", "19%"),
             live.recipients.map { it.percent },
         )
         assertEquals(
-            "the retried delivery waits in the queue — there is no engine here to run it — " +
+            "the retried delivery waits in the queue for its engine, " +
                 "and the phone that never stopped is still the only mover",
-            1,
-            viewModel.state.value.result.active,
+            TransferState.QUEUED,
+            live.recipients[2].state,
         )
+        assertEquals(1, viewModel.state.value.result.active)
 
-        // What is drawn is that: no percentage where nothing has moved, the two healthy rows
-        // exactly as they were, and the failed phone no longer showing its last position.
         scrollTo("33%")
         composeTestRule.onNodeWithText("33%").assertIsDisplayed()
         assertTrue(
             "the phone that never stopped still shows a full bar",
             composeTestRule.onAllNodesWithText("100%").fetchSemanticsNodes().isNotEmpty(),
         )
-        composeTestRule.onNodeWithText("19%").assertDoesNotExist()
+        scrollTo("19%")
+        composeTestRule.onNodeWithText("19%").assertIsDisplayed()
     }
 
     @Test
@@ -448,7 +454,7 @@ class BroadcastScreensTest {
     fun `the receiver counts its own deliveries, not the batch's`() {
         showReceiver("s")
 
-        composeTestRule.onNodeWithText("Receiving from MYA-L10").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Receiving from This phone").assertIsDisplayed()
         scrollTo("1 paused · 1 failed")
         composeTestRule.onNodeWithText("1 paused · 1 failed").assertIsDisplayed()
     }
@@ -458,6 +464,7 @@ class BroadcastScreensTest {
         val viewModel = BroadcastReceiverViewModel(
             SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to "s")),
             formatters,
+            seededGateway(),
         )
         showReceiver(viewModel)
 
@@ -548,7 +555,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `clearing the sender's list says so and keeps the report`() {
-        val viewModel = BroadcastSentViewModel(formatters)
+        val viewModel = BroadcastSentViewModel(formatters, seededGateway(BroadcastFixtures.completedSession()))
         showSent(viewModel)
 
         scrollTo("Clear")
@@ -599,12 +606,28 @@ class BroadcastScreensTest {
 
     // ---------------------------------------------------------------- helpers
 
+    /**
+     * The reference fan-out, seeded through the fake gateway the way the coordinator seeds
+     * the screens in production: every view model below reads the same legs.
+     */
+    private fun seededGateway(session: BroadcastSession = BroadcastFixtures.session()): FakeLanTransferGateway =
+        FakeLanTransferGateway().apply { seedBroadcastSession(session) }
+
+    private fun pickedBatch(): List<PickedBroadcastFile> = BroadcastFixtures.batch.map { file ->
+        PickedBroadcastFile(
+            uri = Uri.parse("file:///picked/${file.id}"),
+            name = file.fileName,
+            sizeBytes = file.sizeBytes,
+        )
+    }
+
     private fun pickerViewModel(): BroadcastPickerViewModel =
-        BroadcastPickerViewModel(SavedStateHandle(), formatters)
+        BroadcastPickerViewModel(SavedStateHandle(), formatters, seededGateway())
+            .also { it.addFiles(pickedBatch()) }
 
     private fun senderViewModel(): BroadcastSenderViewModel = BroadcastSenderViewModel(
-        SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to "r,p,s")),
         formatters,
+        seededGateway(),
     )
 
     /** Scroll the screen's list until the row carrying this text is composed and visible. */
@@ -690,6 +713,7 @@ class BroadcastScreensTest {
         BroadcastReceiverViewModel(
             SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to recipientId)),
             formatters,
+            seededGateway(),
         ),
     )
 
@@ -712,7 +736,12 @@ class BroadcastScreensTest {
         settle()
     }
 
-    private fun showSent(viewModel: BroadcastSentViewModel = BroadcastSentViewModel(formatters)) {
+    private fun showSent(
+        viewModel: BroadcastSentViewModel = BroadcastSentViewModel(
+            formatters,
+            seededGateway(BroadcastFixtures.completedSession()),
+        ),
+    ) {
         reset()
         composeTestRule.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {
@@ -754,6 +783,7 @@ class BroadcastScreensTest {
         val viewModel = BroadcastReceivedViewModel(
             SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to recipientId)),
             formatters,
+            seededGateway(),
         )
         composeTestRule.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {

@@ -2,12 +2,15 @@ package app.morsecode.transfer
 
 import android.net.Uri
 import app.morsecode.core.model.MediaKind
+import app.morsecode.core.model.Peer
+import app.morsecode.core.model.TransportKind
 import app.morsecode.core.model.SessionDirection
 import app.morsecode.core.storage.transfer.TransferSource
 import app.morsecode.core.transfer.identity.BatchId
 import app.morsecode.core.transfer.identity.ChunkSize
 import app.morsecode.core.transfer.identity.FileId
 import app.morsecode.core.transfer.identity.ProtocolVersion
+import app.morsecode.core.transfer.identity.PeerInstanceId
 import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import app.morsecode.core.transfer.identity.SessionId
@@ -20,7 +23,14 @@ import app.morsecode.core.transfer.persistence.StoreReadResult
 import app.morsecode.core.transfer.persistence.StoreResult
 import app.morsecode.core.transfer.persistence.TransferSnapshotStore
 import app.morsecode.core.transfer.session.DiscoveredPeer
+import app.morsecode.core.transfer.session.PeerAdvertisement
+import app.morsecode.core.transfer.session.ProtocolRange
+import app.morsecode.core.transfer.session.SessionCapabilities
+import app.morsecode.core.transfer.session.TransportEndpoint
 import app.morsecode.transport.lan.payload.LanTransferCommandResult
+import app.morsecode.ui.broadcast.BroadcastDelivery
+import app.morsecode.ui.broadcast.BroadcastFile
+import app.morsecode.ui.broadcast.BroadcastSession
 import app.morsecode.ui.transfer.TransferDirection
 import app.morsecode.ui.transfer.TransferItem
 import app.morsecode.ui.transfer.TransferSession
@@ -120,6 +130,26 @@ public class FakeLanTransferGateway(
     public fun seedFromUiSession(session: TransferSession) {
         val items = session.outbound + session.inbound
         val snapshots = items.mapIndexed { index, item -> item.toCoreSnapshot(index) }
+        seedSnapshots(snapshots.associateBy { it.transferId })
+    }
+
+    /**
+     * Seeds a whole broadcast fan-out from a UI-shaped [BroadcastSession]: its phones become
+     * discovered peers and connected recipients, and every delivery becomes the outbound,
+     * recipient-stamped snapshot the engine would hold for that leg. Broadcast view-model and
+     * screen tests seed the reference fan-out this way instead of scripting nine snapshots.
+     */
+    public fun seedBroadcastSession(session: BroadcastSession) {
+        seedPeers(session.uniqueRecipients.map { it.toDiscoveredPeerForSeed() })
+        seedRecipients(
+            session.uniqueRecipients.map { peer ->
+                RecipientInfo(RecipientId(peer.peerId), peer.displayName, RecipientSessionState.CONNECTED)
+            },
+        )
+        val files = session.uniqueFiles.associateBy { it.id }
+        val snapshots = session.deliveries.values.mapIndexed { index, delivery ->
+            delivery.toBroadcastSnapshot(session.id, files.getValue(delivery.fileId), index)
+        }
         seedSnapshots(snapshots.associateBy { it.transferId })
     }
 
@@ -306,6 +336,81 @@ public class FakeLanTransferGateway(
         }
         _snapshots.value = next
         return changed
+    }
+
+    private fun Peer.toDiscoveredPeerForSeed(): DiscoveredPeer {
+        val wireTransport = if (transport == TransportKind.WEB) TransportKind.LAN else transport
+        return DiscoveredPeer(
+            advertisement = PeerAdvertisement(
+                peerInstanceId = PeerInstanceId(peerId),
+                displayName = displayName,
+                appVersion = "1.0",
+                transport = wireTransport,
+                endpoint = TransportEndpoint(
+                    wireTransport.id,
+                    endpointId.ifBlank { "seed-$peerId" },
+                ),
+                protocolRange = ProtocolRange.CURRENT,
+                capabilities = SessionCapabilities.controlOnly(wireTransport),
+            ),
+            firstSeenElapsedMillis = 0L,
+            lastSeenElapsedMillis = 0L,
+        )
+    }
+
+    private fun BroadcastDelivery.toBroadcastSnapshot(
+        batchId: String,
+        file: BroadcastFile,
+        queueOrder: Int,
+    ): TransferSnapshot {
+        val digest = Sha256Digest(ByteArray(32) { it.toByte() })
+        val otherDigest = Sha256Digest(ByteArray(32) { (it + 1).toByte() })
+        val verification = when (verification) {
+            UiVerification.VERIFIED -> VerificationInfo(digest, digest, 0L)
+            UiVerification.MISMATCH -> VerificationInfo(digest, otherDigest, 0L)
+            UiVerification.PENDING -> null
+        }
+        val coreState = when (state) {
+            UiTransferState.QUEUED -> CoreTransferState.QUEUED
+            UiTransferState.SENDING -> CoreTransferState.SENDING
+            UiTransferState.RECEIVING -> CoreTransferState.RECEIVING
+            UiTransferState.PAUSED -> CoreTransferState.PAUSED_LOCAL
+            UiTransferState.VERIFYING -> CoreTransferState.VERIFYING
+            UiTransferState.DONE -> CoreTransferState.COMPLETED
+            UiTransferState.FAILED -> CoreTransferState.FAILED_RETRYABLE
+            UiTransferState.CANCELLED -> CoreTransferState.CANCELLED
+            UiTransferState.SKIPPED -> CoreTransferState.SKIPPED
+        }
+        val confirmed = transferredBytes.coerceIn(0L, totalBytes)
+        return TransferSnapshot(
+            transferId = TransferId("t-$recipientId-$fileId"),
+            sessionId = SessionId("session-$recipientId"),
+            batchId = BatchId(batchId),
+            recipientId = RecipientId(recipientId),
+            direction = SessionDirection.OUTBOUND,
+            descriptor = TransferFileDescriptor(
+                fileId = FileId(file.id),
+                displayName = file.fileName,
+                relativePath = RelativeTransferPath(file.fileName),
+                mimeType = mimeTypeOf(file.kind),
+                totalBytes = file.sizeBytes,
+                lastModifiedEpochMillis = null,
+                isFolderArchive = false,
+                expectedSha256 = digest,
+                chunkSize = ChunkSize.DEFAULT,
+                protocolVersion = ProtocolVersion.CURRENT,
+            ),
+            state = coreState,
+            confirmedBytes = confirmed,
+            optimisticBytes = confirmed,
+            lastAcknowledgedSequence = null,
+            retryCount = 0,
+            failure = null,
+            verification = verification,
+            remotePaused = false,
+            snapshotVersion = 1L,
+            queueOrder = queueOrder.toLong(),
+        )
     }
 
     private fun TransferItem.toCoreSnapshot(queueOrder: Int): TransferSnapshot {

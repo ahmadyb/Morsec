@@ -71,14 +71,33 @@ public fun BroadcastSentScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gate = rememberFeatureGate()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val addedNone = stringResource(R.string.transfer_added_none)
+    val addedOneFormat = stringResource(R.string.transfer_added_one)
+    val addedManyFormat = stringResource(R.string.transfer_added_many)
+
+    val addFilesLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addFiles(uris) { count ->
+                val message = when (count) {
+                    0 -> addedNone
+                    1 -> addedOneFormat.format(count)
+                    else -> addedManyFormat.format(count)
+                }
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     BroadcastSentContent(
         state = state,
         onBack = onBack,
         onNavigate = onNavigate,
         onClear = viewModel::clear,
-        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
-        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { addFilesLauncher.launch(arrayOf("*/*")) } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { viewModel.background() } },
         onEnded = onEnded,
     )
 }
@@ -394,13 +413,33 @@ public fun BroadcastReceivedScreen(
     val gate = rememberFeatureGate()
     val openFolder = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { onOpenFolder() } }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val addedNone = stringResource(R.string.transfer_added_none)
+    val addedOneFormat = stringResource(R.string.transfer_added_one)
+    val addedManyFormat = stringResource(R.string.transfer_added_many)
+
+    val addFilesLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addFiles(uris) { count ->
+                val message = when (count) {
+                    0 -> addedNone
+                    1 -> addedOneFormat.format(count)
+                    else -> addedManyFormat.format(count)
+                }
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     BroadcastReceivedContent(
         state = state,
         onBack = onBack,
         onNavigate = onNavigate,
         onOpenFolder = openFolder,
-        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
-        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { addFilesLauncher.launch(arrayOf("*/*")) } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { viewModel.background() } },
         onEnded = onEnded,
     )
 }

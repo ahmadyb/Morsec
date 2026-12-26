@@ -25,8 +25,10 @@ import app.morsecode.core.design.theme.MorseTheme
 import app.morsecode.core.model.MediaItem
 import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.MorseFormatters
+import app.morsecode.ui.broadcast.BroadcastFixtures
 import app.morsecode.core.model.ThemeMode
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.FakeLanTransferGateway
 import app.morsecode.ui.TestLifecycleOwner
 import app.morsecode.ui.broadcast.BroadcastListTag
 import app.morsecode.ui.broadcast.BroadcastSenderScreen
@@ -280,8 +282,8 @@ class ResponsiveAuditTest {
 
     private fun showSender() {
         val viewModel = BroadcastSenderViewModel(
-            SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to "r,p,s")),
             formatters,
+            FakeLanTransferGateway().apply { seedBroadcastSession(BroadcastFixtures.session()) },
         )
         composeTestRule.setContent {
             configuredWidthDp = with(LocalDensity.current) {

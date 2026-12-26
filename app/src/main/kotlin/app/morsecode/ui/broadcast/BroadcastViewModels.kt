@@ -1,35 +1,45 @@
 package app.morsecode.ui.broadcast
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import app.morsecode.core.model.FeatureArea
 import app.morsecode.core.model.FeatureReadiness
+import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.MorseFormatters
 import app.morsecode.core.model.Peer
+import app.morsecode.core.transfer.identity.RecipientId
+import app.morsecode.core.transfer.identity.TransferId
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.LanTransferGateway
+import app.morsecode.transport.lan.payload.LanTransferCommandResult
 import app.morsecode.ui.transfer.TransferActions
+import app.morsecode.ui.transfer.TransferAllLabel
 import app.morsecode.ui.transfer.TransferDirection
 import app.morsecode.ui.transfer.TransferPeer
 import app.morsecode.ui.transfer.TransferRow
-import app.morsecode.ui.transfer.TransferRowAction
 import app.morsecode.ui.transfer.TransferState
 import app.morsecode.ui.transfer.rowTo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 /**
  * The broadcast flow's view models: one per screen, each an explicit controller over an
  * immutable session.
  *
- * Nothing here talks to a socket, a transport or a clock. The picker owns a selection, the
- * sender owns a batch fanning out, a receiver owns one phone's share of it, and the two
- * completions own a finished one — every transition is a pure function from
- * [BroadcastRules], and every screen is handed its state rather than reaching for it. That is
- * what keeps this milestone's work honest: the fan-out itself is milestone 9's, and until
- * then these values are what the UI is built and tested against.
+ * Milestone 9 made the sessions live. Each view model projects the coordinator's engine
+ * snapshots into a [BroadcastSession] (see [liveBroadcastSession]) and publishes the same
+ * states the fixture era published — the builders below and every screen are unchanged in
+ * shape. Row controls leave the view model for the gateway, routed by the transfer id the
+ * projection recorded for that (recipient, file) pair: a pause on one phone's leg is a command
+ * to that phone's own engine session and cannot reach another phone's.
  */
 
 // ---------------------------------------------------------------- the picker
@@ -47,6 +57,8 @@ public data class BroadcastPickUiState(
     public val batchBytes: String,
     /** False while discovery is gated, which is when the list is the reference's sample. */
     public val discoveryLive: Boolean,
+    /** True once at least one file has been picked for the batch; a broadcast needs files too. */
+    public val hasBatch: Boolean = true,
 ) {
     /** The devices the screen may offer: phones and tablets, once each. */
     public val peers: List<Peer> get() = selection.selectable
@@ -64,24 +76,57 @@ public data class BroadcastPickUiState(
  * ticked rather than resetting under the user's hand — and the token only ever names devices
  * this screen could have offered.
  */
+/** One picked file, as the picker's queue row counts it: name and size read off the document. */
+public data class PickedBroadcastFile(
+    public val uri: Uri,
+    public val name: String,
+    public val sizeBytes: Long,
+)
+
 @HiltViewModel
 public class BroadcastPickerViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val formatters: MorseFormatters,
+    private val gateway: LanTransferGateway,
 ) : ViewModel() {
 
-    private val peers: List<Peer> = BroadcastFixtures.discovered
-
+    // The restored token names phones discovery has not re-heard yet; the chosen set is
+    // pruned to what discovery currently offers on every publish, so a token naming a phone
+    // that never comes back is dropped rather than trusted — the restored state stays a
+    // state this screen could have produced.
     private val selection = MutableStateFlow(
-        BroadcastSelection.fromToken(
-            peers = peers,
-            token = savedStateHandle.get<String>(Routes.BROADCAST_CHOSEN_ARG),
-        ),
+        BroadcastSelection(
+            peers = gateway.peers.value.map { it.asBroadcastPeer() },
+            chosen = savedStateHandle.get<String>(Routes.BROADCAST_CHOSEN_ARG)
+                ?.split(",")?.mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }?.toSet()
+                ?: emptySet(),
+        ).prunedToSelectable(),
     )
 
-    private val _state = MutableStateFlow(publish(selection.value))
+    private val pickedFiles = MutableStateFlow<List<PickedBroadcastFile>>(emptyList())
+
+    private val _state = MutableStateFlow(
+        broadcastPickState(selection.value, emptyList(), formatters).copy(hasBatch = false),
+    )
 
     public val state: StateFlow<BroadcastPickUiState> = _state.asStateFlow()
+
+    init {
+        // The picker is where discovery earns its keep: peers appear as the radio hears them,
+        // and the ticked phones survive a peer list that refreshes underneath them.
+        gateway.startDiscovery()
+        viewModelScope.launch {
+            gateway.peers.collect { discovered ->
+                selection.value = selection.value.copy(
+                    peers = discovered.map { it.asBroadcastPeer() },
+                ).prunedToSelectable()
+                publishCurrent()
+            }
+        }
+        viewModelScope.launch {
+            pickedFiles.collect { publishCurrent() }
+        }
+    }
 
     /** Tick a phone, or untick it. A device this screen may not address is left alone. */
     public fun toggle(peerId: String) {
@@ -89,14 +134,66 @@ public class BroadcastPickerViewModel @Inject constructor(
         if (next == selection.value) return
         selection.value = next
         savedStateHandle[Routes.BROADCAST_CHOSEN_ARG] = next.chosenToken
-        _state.value = publish(next)
+        publishCurrent()
+    }
+
+    /** Refresh discovery: the button asks the lease to listen again. */
+    public fun refresh() {
+        gateway.startDiscovery()
+    }
+
+    /**
+     * Add picked documents to the batch.
+     *
+     * The screen resolves each document's name and size (that is content-resolver work it
+     * already owns); the view model only keeps the batch, de-duplicated by document, so the
+     * queue row's count and bytes are arithmetic over what was actually picked.
+     */
+    public fun addFiles(picked: List<PickedBroadcastFile>) {
+        if (picked.isEmpty()) return
+        val known = pickedFiles.value.map { it.uri }.toSet()
+        pickedFiles.value = pickedFiles.value + picked.filterNot { it.uri in known }
+    }
+
+    /**
+     * Start the broadcast: pair every ticked phone that is not paired yet (a human question
+     * per phone, through the app's prompt host), then offer every picked file to every phone
+     * that paired. [onStarted] fires only when at least one delivery was enqueued; a broadcast
+     * where every pairing failed stays on this screen and says so.
+     */
+    public fun startBroadcast(onStarted: () -> Unit, onFailed: () -> Unit) {
+        val files = pickedFiles.value
+        val recipients = selection.value.selected.map { it.peerId }
+        if (files.isEmpty() || recipients.isEmpty()) {
+            onFailed()
+            return
+        }
+        viewModelScope.launch {
+            val report = gateway.enqueueBroadcast(
+                uris = files.map { it.uri },
+                peerInstanceIds = recipients,
+                batchId = UUID.randomUUID().toString(),
+            )
+            if (report.deliveriesEnqueued > 0) onStarted() else onFailed()
+        }
     }
 
     /** For the screen's toast: what the user is about to broadcast to. */
     public fun chosenToken(): String = selection.value.chosenToken
 
-    private fun publish(selection: BroadcastSelection): BroadcastPickUiState =
-        broadcastPickState(selection, BroadcastFixtures.batch, formatters)
+    private fun BroadcastSelection.prunedToSelectable(): BroadcastSelection {
+        val offered = selectable.map { it.peerId }.toSet()
+        return if (chosen.all { it in offered }) this else copy(chosen = chosen.filter { it in offered }.toSet())
+    }
+
+    private fun publishCurrent() {
+        val batch = pickedFiles.value.map { picked ->
+            BroadcastFile(id = picked.uri.toString(), fileName = picked.name, kind = MediaKind.OTHER, totalBytes = picked.sizeBytes)
+        }
+        _state.value = broadcastPickState(selection.value, batch, formatters)
+            .copy(hasBatch = batch.isNotEmpty())
+    }
+
 }
 
 // ---------------------------------------------------------------- the sender
@@ -168,84 +265,145 @@ public data class BroadcastSenderUiState(
  */
 @HiltViewModel
 public class BroadcastSenderViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
     private val formatters: MorseFormatters,
+    private val gateway: LanTransferGateway,
 ) : ViewModel() {
 
-    private val session = MutableStateFlow(startSession(savedStateHandle))
+    private val sampler = BroadcastSpeedSampler()
 
     private val endConfirmation = MutableStateFlow(false)
 
-    private val _state = MutableStateFlow(publish(session.value, endConfirmation.value))
+    private val hiddenCompleted = MutableStateFlow<Set<DeliveryKey>>(emptySet())
+
+    /** The session as last projected; row controls route through its transfer ids. */
+    private var session: BroadcastSession = liveBroadcastSession(
+        snapshots = gateway.snapshots.value,
+        peers = gateway.peers.value,
+        recipients = gateway.recipients.value,
+        speedOf = sampler::speedOf,
+    )
+
+    private var transferIds: Map<DeliveryKey, TransferId> = broadcastTransferIdIndex(gateway.snapshots.value)
+
+    private val _state = MutableStateFlow(publish(session, endConfirmationVisible = false))
 
     public val state: StateFlow<BroadcastSenderUiState> = _state.asStateFlow()
 
-    /** Send one delivery to one phone again, after a failure the engine reported. */
-    public fun retry(recipientId: String, fileId: String) {
-        mutate { current ->
-            BroadcastRules.apply(current, DeliveryKey(recipientId, fileId), TransferRowAction.RETRY)
+    init {
+        viewModelScope.launch {
+            combine(
+                gateway.snapshots, gateway.peers, gateway.recipients, endConfirmation, hiddenCompleted,
+            ) { snapshots, peers, recipients, endVisible, hidden ->
+                session = liveBroadcastSession(
+                    snapshots = snapshots,
+                    peers = peers,
+                    recipients = recipients,
+                    speedOf = sampler::speedOf,
+                    hiddenCompleted = hidden,
+                )
+                transferIds = broadcastTransferIdIndex(snapshots)
+                publish(session, endVisible)
+            }.collect { published -> _state.value = published }
         }
     }
 
-    /** The bar's one whole-batch control: pause everything moving, or resume everything held. */
+    /** Pause one phone's delivery of one file. Its neighbours are not addressed at all. */
+    public fun pause(recipientId: String, fileId: String) {
+        launchFor(recipientId, fileId) { gateway.pause(it) }
+    }
+
+    /** Set one held delivery of one phone going again, at its confirmed offset. */
+    public fun resume(recipientId: String, fileId: String) {
+        launchFor(recipientId, fileId) { gateway.resume(it) }
+    }
+
+    /** Stop one delivery the user no longer wants on that phone. */
+    public fun cancel(recipientId: String, fileId: String) {
+        launchFor(recipientId, fileId) { gateway.cancel(it) }
+    }
+
+    /** Send one delivery to one phone again, after a failure the engine reported. */
+    public fun retry(recipientId: String, fileId: String) {
+        launchFor(recipientId, fileId) { gateway.retry(it) }
+    }
+
+    /**
+     * The bar's one whole-batch control: pause every leg that can be held, or resume every
+     * leg that is held — legs of this broadcast only, each on its own recipient's engine.
+     * Completed, failed and cancelled legs are not addressed, so the control cannot resurrect
+     * what has finished or disturb what another phone is doing.
+     */
     public fun toggleAll() {
-        mutate { current -> BroadcastRules.toggleAll(current) }
+        val current = session
+        val resume = current.allAction.label == TransferAllLabel.RESUME_ALL
+        viewModelScope.launch {
+            for (delivery in current.allDeliveries) {
+                val transferId = transferIds[delivery.key] ?: continue
+                if (resume) {
+                    if (delivery.state == TransferState.PAUSED) gateway.resume(transferId)
+                } else if (delivery.actions.pause) {
+                    gateway.pause(transferId)
+                }
+            }
+        }
+    }
+
+    /** Hide this broadcast's delivered legs; everything else stays exactly where it is. */
+    public fun clearCompleted() {
+        val done = session.deliveries.values
+            .filter { it.state == TransferState.DONE }
+            .map { it.key }
+            .toSet()
+        if (done.isNotEmpty()) hiddenCompleted.value = hiddenCompleted.value + done
     }
 
     /** Ask to end the broadcast. Nothing changes until the question is answered. */
     public fun requestEnd() {
         endConfirmation.value = true
-        publishCurrent()
     }
 
     public fun dismissEnd() {
         endConfirmation.value = false
-        publishCurrent()
     }
 
-    /** End it: whatever is still unfinished stops where it is. */
+    /**
+     * End it for real: every recipient's own session is closed — its engine, pairing and
+     * control — and its unfinished legs fold back to their confirmed frontiers in the store.
+     * Receiving is untouched: inbound legs of other sessions are other sessions.
+     */
     public fun confirmEnd() {
         endConfirmation.value = false
-        mutate { current -> BroadcastRules.end(current) }
-    }
-
-    private fun mutate(transition: (BroadcastSession) -> BroadcastSession) {
-        session.value = transition(session.value)
-        publishCurrent()
-    }
-
-    private fun publishCurrent() {
-        _state.value = publish(session.value, endConfirmation.value)
-    }
-
-    private fun publish(current: BroadcastSession, endVisible: Boolean): BroadcastSenderUiState =
-        broadcastSenderState(current, formatters, endVisible)
-
-    private companion object {
-        /**
-         * The broadcast this screen opens on, fanned out to the phones the picker chose.
-         *
-         * The engine's own entry point is [BroadcastSession.start], which queues every
-         * expected delivery — that is what a real fan-out begins as, and it is unit-tested.
-         * Until the engine exists, this screen opens on the reference's fixed sample fan-out
-         * restricted to the chosen phones, so the nesting the screen exists to draw — three
-         * phones, three different positions — is what a reviewer actually sees. Choosing two
-         * phones gives the reference's own default pair; choosing none falls back to it.
-         */
-        fun startSession(savedStateHandle: SavedStateHandle): BroadcastSession {
-            val chosen = BroadcastSelection.fromToken(
-                peers = BroadcastFixtures.discovered,
-                token = savedStateHandle.get<String>(Routes.BROADCAST_CHOSEN_ARG),
-            )
-            val recipients = chosen.selected.ifEmpty {
-                BroadcastSelection.fromToken(BroadcastFixtures.discovered, DEFAULT_CHOSEN).selected
-            }
-            return BroadcastFixtures.sessionFor(recipients)
+        for (recipient in session.uniqueRecipients) {
+            gateway.disconnectRecipient(RecipientId(recipient.peerId))
         }
-
-        /** The reference's initial selection: Ravi and the Pixel. */
-        const val DEFAULT_CHOSEN: String = "r,p"
     }
+
+    /** Add files to this broadcast: the same fan-out, the same batch, newly offered legs. */
+    public fun addFiles(uris: List<Uri>, onResult: (Int) -> Unit) {
+        val recipients = session.uniqueRecipients.map { it.peerId }
+        val batchId = session.id.ifBlank { UUID.randomUUID().toString() }
+        viewModelScope.launch {
+            val report = gateway.enqueueBroadcast(uris, recipients, batchId)
+            onResult(report.deliveriesEnqueued)
+        }
+    }
+
+    /** Background this broadcast: the foreground service carries it without a screen. */
+    public fun background() {
+        gateway.ensureServiceRunning()
+    }
+
+    private fun launchFor(
+        recipientId: String,
+        fileId: String,
+        command: suspend (TransferId) -> LanTransferCommandResult,
+    ) {
+        val transferId = transferIds[DeliveryKey(recipientId, fileId)] ?: return
+        viewModelScope.launch { command(transferId) }
+    }
+
+    private fun publish(current: BroadcastSession, endConfirmationVisible: Boolean): BroadcastSenderUiState =
+        broadcastSenderState(current, formatters, endConfirmationVisible)
 }
 
 // ---------------------------------------------------------------- one receiver
@@ -295,22 +453,47 @@ public data class BroadcastReceiverUiState(
 public class BroadcastReceiverViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val formatters: MorseFormatters,
+    private val gateway: LanTransferGateway,
 ) : ViewModel() {
 
     private val recipientId: String = savedStateHandle.get<String>(Routes.BROADCAST_RECIPIENT_ARG).orEmpty()
 
-    private val session = MutableStateFlow(BroadcastFixtures.session())
+    private val sampler = BroadcastSpeedSampler()
 
     private val endConfirmation = MutableStateFlow(false)
 
-    // Declared before the first publish below reads it: Kotlin initializes properties in
-    // declaration order, and publish() names this phone by [recipient]'s id.
-    private val recipient: Peer =
-        session.value.recipient(recipientId) ?: session.value.uniqueRecipients.first()
+    private val hiddenCompleted = MutableStateFlow<Set<DeliveryKey>>(emptySet())
 
-    private val _state = MutableStateFlow(publish(session.value, endConfirmation.value))
+    private var session: BroadcastSession = liveBroadcastSession(
+        snapshots = gateway.snapshots.value,
+        peers = gateway.peers.value,
+        recipients = gateway.recipients.value,
+        speedOf = sampler::speedOf,
+    )
+
+    private var transferIds: Map<DeliveryKey, TransferId> = broadcastTransferIdIndex(gateway.snapshots.value)
+
+    private val _state = MutableStateFlow(publish(session, endConfirmationVisible = false))
 
     public val state: StateFlow<BroadcastReceiverUiState> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            combine(
+                gateway.snapshots, gateway.peers, gateway.recipients, endConfirmation, hiddenCompleted,
+            ) { snapshots, peers, recipients, endVisible, hidden ->
+                session = liveBroadcastSession(
+                    snapshots = snapshots,
+                    peers = peers,
+                    recipients = recipients,
+                    speedOf = sampler::speedOf,
+                    hiddenCompleted = hidden,
+                )
+                transferIds = broadcastTransferIdIndex(snapshots)
+                publish(session, endVisible)
+            }.collect { published -> _state.value = published }
+        }
+    }
 
     /**
      * Clear what has arrived on this phone.
@@ -319,44 +502,89 @@ public class BroadcastReceiverViewModel @Inject constructor(
      * and only the delivered rows go: a failed or held file is still something to act on.
      */
     public fun clearCompleted() {
-        mutate { current -> BroadcastRules.clearCompleted(current, recipient.peerId) }
+        val done = session.deliveriesTo(recipient.peerId)
+            .filter { it.state == TransferState.DONE }
+            .map { it.key }
+            .toSet()
+        if (done.isNotEmpty()) hiddenCompleted.value = hiddenCompleted.value + done
     }
 
     /** How many delivered rows the clear would remove, for the screen's own report. */
-    public fun completedCount(): Int = session.value.deliveriesTo(recipient.peerId)
+    public fun completedCount(): Int = session.deliveriesTo(recipient.peerId)
         .count { it.state == TransferState.DONE }
 
+    /**
+     * This phone's single control: hold every leg of the batch that can be held on this
+     * phone, or let the held ones go again. Other phones' legs are not addressed.
+     */
     public fun toggleAll() {
-        mutate { current -> BroadcastRules.toggleAll(current, recipient.peerId) }
+        val current = session
+        val mine = current.deliveriesTo(recipient.peerId)
+        val resume = current.allActionFor(recipient.peerId).label == TransferAllLabel.RESUME_ALL
+        viewModelScope.launch {
+            for (delivery in mine) {
+                val transferId = transferIds[delivery.key] ?: continue
+                if (resume) {
+                    if (delivery.state == TransferState.PAUSED) gateway.resume(transferId)
+                } else if (delivery.actions.pause) {
+                    gateway.pause(transferId)
+                }
+            }
+        }
     }
 
     public fun requestEnd() {
         endConfirmation.value = true
-        publishCurrent()
     }
 
     public fun dismissEnd() {
         endConfirmation.value = false
-        publishCurrent()
     }
 
+    /** End this phone's share: its own session closes; every other phone keeps running. */
     public fun confirmEnd() {
         endConfirmation.value = false
-        mutate { current -> BroadcastRules.end(current, recipient.peerId) }
+        gateway.disconnectRecipient(RecipientId(recipient.peerId))
     }
 
-    private fun mutate(transition: (BroadcastSession) -> BroadcastSession) {
-        session.value = transition(session.value)
-        publishCurrent()
+    /** Add files to the batch this phone is part of, offered to every phone in it. */
+    public fun addFiles(uris: List<Uri>, onResult: (Int) -> Unit) {
+        val recipients = session.uniqueRecipients.map { it.peerId }
+        val batchId = session.id.ifBlank { UUID.randomUUID().toString() }
+        viewModelScope.launch {
+            val report = gateway.enqueueBroadcast(uris, recipients, batchId)
+            onResult(report.deliveriesEnqueued)
+        }
     }
 
-    private fun publishCurrent() {
-        _state.value = publish(session.value, endConfirmation.value)
+    /** Background: the foreground service carries this phone's legs without a screen. */
+    public fun background() {
+        gateway.ensureServiceRunning()
     }
 
-    private fun publish(current: BroadcastSession, endVisible: Boolean): BroadcastReceiverUiState =
-        broadcastReceiverState(current, recipient.peerId, formatters, endVisible)
-    }
+    private val recipient: Peer
+        get() = session.recipient(recipientId) ?: session.uniqueRecipients.firstOrNull() ?: localSenderPeer()
+
+    private fun publish(current: BroadcastSession, endConfirmationVisible: Boolean): BroadcastReceiverUiState =
+        if (current.uniqueRecipients.isEmpty()) {
+            // Nothing is being broadcast yet: the screen still draws honestly (empty rows,
+            // zeroed counts) rather than the builder's fallback picking a phone that is not here.
+            BroadcastReceiverUiState(
+                sessionId = current.id,
+                recipient = localSenderPeer(),
+                sender = current.sender,
+                batchBytes = formatters.bytes(0L),
+                rows = emptyList(),
+                result = BroadcastMath.result(emptyList(), 0L, 0),
+                averageSpeed = formatters.speed(0L),
+                hasAverageSpeed = false,
+                allAction = BroadcastAllAction.of(emptyList()),
+                endConfirmationVisible = endConfirmationVisible,
+            )
+        } else {
+            broadcastReceiverState(current, recipient.peerId, formatters, endConfirmationVisible)
+        }
+}
 
 // ---------------------------------------------------------------- completions
 
@@ -392,9 +620,17 @@ public data class BroadcastSentUiState(
 @HiltViewModel
 public class BroadcastSentViewModel @Inject constructor(
     private val formatters: MorseFormatters,
+    private val gateway: LanTransferGateway,
 ) : ViewModel() {
 
-    private val session = MutableStateFlow(BroadcastFixtures.completedSession())
+    private val sampler = BroadcastSpeedSampler()
+
+    private var session: BroadcastSession = liveBroadcastSession(
+        snapshots = gateway.snapshots.value,
+        peers = gateway.peers.value,
+        recipients = gateway.recipients.value,
+        speedOf = sampler::speedOf,
+    )
 
     private val cleared = MutableStateFlow(false)
 
@@ -402,19 +638,42 @@ public class BroadcastSentViewModel @Inject constructor(
 
     public val state: StateFlow<BroadcastSentUiState> = _state.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            combine(gateway.snapshots, gateway.peers, gateway.recipients, cleared) { snapshots, peers, recipients, isCleared ->
+                session = liveBroadcastSession(
+                    snapshots = snapshots,
+                    peers = peers,
+                    recipients = recipients,
+                    speedOf = sampler::speedOf,
+                )
+                broadcastSentState(session, formatters, isCleared)
+            }.collect { published -> _state.value = published }
+        }
+    }
+
     /** Clear the delivered list: the rows go, and the report stays. */
     public fun clear() {
         cleared.value = true
-        publishCurrent()
     }
 
-    private fun publishCurrent() {
-        _state.value = publish()
+    /** Add files to the completed batch's fan-out: new legs on the same sessions. */
+    public fun addFiles(uris: List<Uri>, onResult: (Int) -> Unit) {
+        val recipients = session.uniqueRecipients.map { it.peerId }
+        val batchId = session.id.ifBlank { UUID.randomUUID().toString() }
+        viewModelScope.launch {
+            val report = gateway.enqueueBroadcast(uris, recipients, batchId)
+            onResult(report.deliveriesEnqueued)
+        }
+    }
+
+    /** Background: the foreground service keeps any session this screen left running. */
+    public fun background() {
+        gateway.ensureServiceRunning()
     }
 
     private fun publish(): BroadcastSentUiState =
-        broadcastSentState(session.value, formatters, cleared.value)
-
+        broadcastSentState(session, formatters, cleared.value)
 }
 
 /** What one phone's completion screen draws: its own files, and what became of them. */
@@ -436,22 +695,68 @@ public data class BroadcastReceivedUiState(
 public class BroadcastReceivedViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val formatters: MorseFormatters,
+    private val gateway: LanTransferGateway,
 ) : ViewModel() {
 
-    private val session: BroadcastSession = BroadcastFixtures.session()
+    private val recipientId: String = savedStateHandle.get<String>(Routes.BROADCAST_RECIPIENT_ARG).orEmpty()
 
-    private val recipient: Peer = session
-        .recipient(savedStateHandle.get<String>(Routes.BROADCAST_RECIPIENT_ARG).orEmpty())
-        ?: session.uniqueRecipients.first()
+    private val sampler = BroadcastSpeedSampler()
+
+    private var session: BroadcastSession = liveBroadcastSession(
+        snapshots = gateway.snapshots.value,
+        peers = gateway.peers.value,
+        recipients = gateway.recipients.value,
+        speedOf = sampler::speedOf,
+    )
 
     private val _state = MutableStateFlow(publish())
 
     public val state: StateFlow<BroadcastReceivedUiState> = _state.asStateFlow()
 
-    private fun publish(): BroadcastReceivedUiState =
-        broadcastReceivedState(session, recipient.peerId, formatters)
-}
+    init {
+        viewModelScope.launch {
+            combine(gateway.snapshots, gateway.peers, gateway.recipients) { snapshots, peers, recipients ->
+                session = liveBroadcastSession(
+                    snapshots = snapshots,
+                    peers = peers,
+                    recipients = recipients,
+                    speedOf = sampler::speedOf,
+                )
+                publish()
+            }.collect { published -> _state.value = published }
+        }
+    }
 
+    /** Add files to the batch this phone is part of, offered to every phone in it. */
+    public fun addFiles(uris: List<Uri>, onResult: (Int) -> Unit) {
+        val recipients = session.uniqueRecipients.map { it.peerId }
+        val batchId = session.id.ifBlank { UUID.randomUUID().toString() }
+        viewModelScope.launch {
+            val report = gateway.enqueueBroadcast(uris, recipients, batchId)
+            onResult(report.deliveriesEnqueued)
+        }
+    }
+
+    /** Background: the foreground service keeps any session this screen left running. */
+    public fun background() {
+        gateway.ensureServiceRunning()
+    }
+
+    private fun publish(): BroadcastReceivedUiState {
+        val current = session
+        val target = current.recipient(recipientId) ?: current.uniqueRecipients.firstOrNull()
+            ?: return BroadcastReceivedUiState(
+                sender = current.sender,
+                recipient = localSenderPeer(),
+                rows = emptyList(),
+                result = BroadcastMath.result(emptyList(), 0L, 0),
+                deliveredBytes = formatters.bytes(0L),
+                fileCount = 0,
+                allAction = BroadcastAllAction.of(emptyList()),
+            )
+        return broadcastReceivedState(current, target.peerId, formatters)
+    }
+}
 
 // ---------------------------------------------------------------- state builders
 

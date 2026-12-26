@@ -16,6 +16,7 @@ import app.morsecode.core.design.theme.MorseTheme
 import app.morsecode.core.model.MorseFormatters
 import app.morsecode.core.model.ThemeMode
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.FakeLanTransferGateway
 import app.morsecode.ui.TestLifecycleOwner
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -135,8 +136,11 @@ class BroadcastReachabilityTest {
         settle()
     }
 
+    private fun seededGateway(session: BroadcastSession = BroadcastFixtures.session()): FakeLanTransferGateway =
+        FakeLanTransferGateway().apply { seedBroadcastSession(session) }
+
     private fun showPicker() {
-        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters)
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, seededGateway())
         composeTestRule.setContent {
             windowWidthDp = LocalConfiguration.current.screenWidthDp
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {
@@ -154,10 +158,7 @@ class BroadcastReachabilityTest {
     }
 
     private fun showSender() {
-        val viewModel = BroadcastSenderViewModel(
-            SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to "r,p,s")),
-            formatters,
-        )
+        val viewModel = BroadcastSenderViewModel(formatters, seededGateway())
         composeTestRule.setContent {
             windowWidthDp = LocalConfiguration.current.screenWidthDp
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {
@@ -180,6 +181,7 @@ class BroadcastReachabilityTest {
         val viewModel = BroadcastReceiverViewModel(
             SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to recipientId)),
             formatters,
+            seededGateway(),
         )
         composeTestRule.setContent {
             windowWidthDp = LocalConfiguration.current.screenWidthDp
@@ -200,7 +202,7 @@ class BroadcastReachabilityTest {
     }
 
     private fun showSent() {
-        val viewModel = BroadcastSentViewModel(formatters)
+        val viewModel = BroadcastSentViewModel(formatters, seededGateway(BroadcastFixtures.completedSession()))
         composeTestRule.setContent {
             windowWidthDp = LocalConfiguration.current.screenWidthDp
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {

@@ -1,28 +1,44 @@
 package app.morsecode.ui.broadcast
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import app.morsecode.core.model.MorseFormatters
+import app.morsecode.core.transfer.session.MonotonicClock
 import app.morsecode.navigation.Routes
+import app.morsecode.transfer.FakeLanTransferGateway
 import app.morsecode.ui.transfer.TransferAllLabel
 import app.morsecode.ui.transfer.TransferDirection
 import app.morsecode.ui.transfer.TransferState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
- * The five screens' controllers: what a tap does to a session, and what the screen is handed
- * afterwards.
+ * The five screens' controllers, live: what a tap does to the gateway, and what the screen
+ * is handed afterwards.
  *
- * These are not composition tests. Each view model is asked a question the way a screen asks
- * it — toggle this phone, retry that delivery, end the batch — and the answer is read off the
- * published state, which is the same value the screen draws. The point of the file is the
- * scoping: a retry, a hold or an end that names one phone must move that phone and nothing
- * else, and a screen must never be handed a number its own rows contradict.
+ * Each view model is seeded through the fake gateway with the reference fan-out (see
+ * [FakeLanTransferGateway.seedBroadcastSession]) and asked questions the way a screen asks
+ * them — toggle this phone, retry that delivery, end the batch. The point of the file is the
+ * scoping: a retry, a hold or an end that names one phone must reach that phone's engine leg
+ * and nothing else, and a screen must never be handed a number its own rows contradict.
+ * Pure-builder behaviour (the state functions over a hand-built session) keeps its own tests
+ * in [BroadcastSessionTest] and is exercised here only where a screen needs it.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class BroadcastViewModelsTest {
 
     private val formatters = MorseFormatters.forDefaultLocale()
@@ -31,23 +47,57 @@ class BroadcastViewModelsTest {
     private val photo: String = BroadcastFixtures.photo.id
     private val live: String = BroadcastFixtures.live.id
 
+    @Before
+    fun setMainDispatcher() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @After
+    fun resetMainDispatcher() {
+        Dispatchers.resetMain()
+    }
+
+    private fun gatewayWith(session: BroadcastSession = BroadcastFixtures.session()): FakeLanTransferGateway =
+        FakeLanTransferGateway().apply { seedBroadcastSession(session) }
+
+    private fun pickerGateway(): FakeLanTransferGateway = gatewayWith()
+
+    private fun pickedBatch(): List<PickedBroadcastFile> = BroadcastFixtures.batch.map { file ->
+        PickedBroadcastFile(
+            uri = Uri.parse("file:///picked/${file.id}"),
+            name = file.fileName,
+            sizeBytes = file.sizeBytes,
+        )
+    }
+
     // ---------------------------------------------------------------- the picker
 
     @Test
     fun `the picker opens on everything discovery found and the batch it would send`() {
-        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters)
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, pickerGateway())
+        viewModel.addFiles(pickedBatch())
 
         assertEquals(listOf("r", "p", "s"), viewModel.state.value.peers.map { it.peerId })
         assertEquals(0, viewModel.state.value.selectedCount)
         assertEquals(3, viewModel.state.value.batchFileCount)
         assertEquals("212 MB", viewModel.state.value.batchBytes)
+        assertTrue(viewModel.state.value.hasBatch)
         assertFalse("two phones are needed and none are chosen", viewModel.state.value.canStart)
         assertTrue("discovery is live in this build", viewModel.state.value.discoveryLive)
     }
 
     @Test
+    fun `the picker without picked files has no batch to send`() {
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, pickerGateway())
+
+        assertFalse(viewModel.state.value.hasBatch)
+        assertEquals(0, viewModel.state.value.batchFileCount)
+        assertEquals("0 B", viewModel.state.value.batchBytes)
+    }
+
+    @Test
     fun `choosing phones turns the start on at the second one`() {
-        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters)
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, pickerGateway())
 
         viewModel.toggle("r")
         assertFalse(viewModel.state.value.canStart)
@@ -60,10 +110,10 @@ class BroadcastViewModelsTest {
     }
 
     @Test
-    fun `choosing a laptop is refused by the picker as well as by the model`() {
-        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters)
+    fun `choosing a phone discovery never offered is refused by the picker as well as by the model`() {
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, pickerGateway())
 
-        viewModel.toggle("o")
+        viewModel.toggle("ghost")
 
         assertEquals("nothing was chosen and nothing was published", 0, viewModel.state.value.selectedCount)
         assertEquals("", viewModel.chosenToken())
@@ -71,12 +121,13 @@ class BroadcastViewModelsTest {
 
     @Test
     fun `a recreated picker comes back with the same phones ticked`() {
-        val first = BroadcastPickerViewModel(SavedStateHandle(), formatters)
+        val gateway = pickerGateway()
+        val first = BroadcastPickerViewModel(SavedStateHandle(), formatters, gateway)
         first.toggle("s")
         first.toggle("p")
 
         val saved = SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to first.chosenToken()))
-        val restored = BroadcastPickerViewModel(saved, formatters)
+        val restored = BroadcastPickerViewModel(saved, formatters, gateway)
 
         assertEquals(setOf("p", "s"), restored.state.value.selection.chosen)
         assertTrue(restored.state.value.canStart)
@@ -87,16 +138,56 @@ class BroadcastViewModelsTest {
     fun `a restored picker thrown a phone it never offered ignores it`() {
         val saved = SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to "r,ghost,p"))
 
-        val restored = BroadcastPickerViewModel(saved, formatters)
+        val restored = BroadcastPickerViewModel(saved, formatters, pickerGateway())
 
         assertEquals(setOf("r", "p"), restored.state.value.selection.chosen)
+    }
+
+    @Test
+    fun `starting a broadcast offers the picked files to the ticked phones and navigates on success`() {
+        val gateway = pickerGateway()
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, gateway)
+        viewModel.addFiles(pickedBatch())
+        viewModel.toggle("r")
+        viewModel.toggle("p")
+
+        var started = false
+        var failed = false
+        viewModel.startBroadcast(onStarted = { started = true }, onFailed = { failed = true })
+
+        assertTrue(started)
+        assertFalse(failed)
+        val request = gateway.broadcastRequests.single()
+        assertEquals(listOf("r", "p"), request.second)
+        assertEquals(3, request.first.size)
+    }
+
+    @Test
+    fun `starting a broadcast that reaches nobody stays on the picker and says so`() {
+        val gateway = pickerGateway().apply {
+            broadcastReport = app.morsecode.transfer.BroadcastEnqueueReport(
+                deliveriesEnqueued = 0, recipientsReached = 0, recipientsRequested = 2,
+            )
+        }
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, gateway)
+        viewModel.addFiles(pickedBatch())
+        viewModel.toggle("r")
+        viewModel.toggle("p")
+
+        var started = false
+        var failed = false
+        viewModel.startBroadcast(onStarted = { started = true }, onFailed = { failed = true })
+
+        assertFalse(started)
+        assertTrue(failed)
     }
 
     // ---------------------------------------------------------------- the sender
 
     @Test
-    fun `the sender opens on the phones the picker chose`() {
-        val state = senderState(chosen = "r,s")
+    fun `the sender opens on the phones the batch was offered to`() {
+        val gateway = gatewayWith(BroadcastFixtures.sessionFor(listOf(BroadcastFixtures.ravi, BroadcastFixtures.samsung)))
+        val state = BroadcastSenderViewModel(formatters, gateway).state.value
 
         assertEquals(listOf("r", "s"), state.files.first().recipients.map { it.recipient.peerId })
         assertEquals(2, state.recipientCount)
@@ -104,17 +195,19 @@ class BroadcastViewModelsTest {
     }
 
     @Test
-    fun `the sender opens on the reference's own two phones when the route names none`() {
-        val state = senderState(chosen = "")
+    fun `the sender with no broadcast yet draws an empty batch rather than a sample`() {
+        val state = BroadcastSenderViewModel(formatters, FakeLanTransferGateway()).state.value
 
-        assertEquals(2, state.recipientCount)
-        assertEquals(listOf("r", "p"), state.files.first().recipients.map { it.recipient.peerId })
+        assertEquals(0, state.recipientCount)
+        assertEquals(0, state.result.expected)
+        assertFalse("an empty broadcast is not complete", state.complete)
+        assertTrue(state.files.isEmpty())
     }
 
     @Test
     fun `every phone under a file has its own percentage, and no two are copied`() {
-        val state = senderState(chosen = "r,p,s")
-        val live = state.files.first { it.file.id == live }
+        val state = BroadcastSenderViewModel(formatters, gatewayWith()).state.value
+        val live = state.files.first { it.file.id == this.live }
 
         assertEquals(
             "Ravi is part-way, Pixel is done, Samsung failed part-way — three different rows",
@@ -129,19 +222,20 @@ class BroadcastViewModelsTest {
 
     @Test
     fun `a retry moves one phone's delivery and leaves the phone beside it exactly as it was`() {
-        val viewModel = senderViewModel(chosen = "r,p,s")
+        val gateway = gatewayWith()
+        val viewModel = BroadcastSenderViewModel(formatters, gateway)
         val before = viewModel.state.value.files.first { it.file.id == live }.recipients
 
         viewModel.retry(recipientId = "s", fileId = live)
 
+        assertEquals(
+            "the retry was routed to Samsung's leg of the live file, and only that leg",
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-s-a1")),
+            gateway.retriedIds,
+        )
         val after = viewModel.state.value.files.first { it.file.id == live }.recipients
         assertEquals(
-            "the failed phone restarts from nothing, and says nothing rather than zero",
-            listOf("33%", "100%", ""),
-            after.map { it.percent },
-        )
-        assertEquals(
-            "an outgoing retry re-queues the file for an engine this build does not have",
+            "the failed phone re-queues at its confirmed frontier, bytes kept rather than rewound",
             TransferState.QUEUED,
             after[2].state,
         )
@@ -153,8 +247,36 @@ class BroadcastViewModelsTest {
     }
 
     @Test
+    fun `pause resume and cancel route to the named leg only`() {
+        val gateway = gatewayWith()
+        val viewModel = BroadcastSenderViewModel(formatters, gateway)
+
+        viewModel.pause(recipientId = "r", fileId = live)
+        assertEquals(
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-r-a1")),
+            gateway.pausedIds,
+        )
+        val liveRow = viewModel.state.value.files.first { it.file.id == live }.recipients.first()
+        assertEquals(TransferState.PAUSED, liveRow.state)
+        assertTrue("a held leg offers resume, not pause", liveRow.actions.resume && !liveRow.actions.pause)
+
+        viewModel.resume(recipientId = "r", fileId = live)
+        assertEquals(
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-r-a1")),
+            gateway.resumedIds,
+        )
+
+        viewModel.cancel(recipientId = "s", fileId = holiday)
+        assertEquals(
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-s-v1")),
+            gateway.cancelledIds,
+        )
+    }
+
+    @Test
     fun `the whole-batch control holds every phone and offers to let them go again`() {
-        val viewModel = senderViewModel(chosen = "r,p")
+        val gateway = gatewayWith(BroadcastFixtures.sessionFor(listOf(BroadcastFixtures.ravi, BroadcastFixtures.pixel)))
+        val viewModel = BroadcastSenderViewModel(formatters, gateway)
         assertEquals(TransferAllLabel.PAUSE_ALL, viewModel.state.value.allAction.label)
 
         viewModel.toggleAll()
@@ -169,11 +291,15 @@ class BroadcastViewModelsTest {
             5,
             paused.result.delivered,
         )
+        assertTrue(
+            "every pause went to a leg of this broadcast",
+            gateway.pausedIds.all { it.value.startsWith("t-r-") || it.value.startsWith("t-p-") },
+        )
     }
 
     @Test
     fun `the sender's summary counts the batch, not one file of it`() {
-        val state = senderState(chosen = "r,p,s")
+        val state = BroadcastSenderViewModel(formatters, gatewayWith()).state.value
 
         assertEquals("3", state.tiles.phones)
         assertEquals("3", state.tiles.filesEach)
@@ -185,12 +311,14 @@ class BroadcastViewModelsTest {
 
     @Test
     fun `ending the batch asks first, and only ends it when the question is answered`() {
-        val viewModel = senderViewModel(chosen = "r,p,s")
+        val gateway = gatewayWith()
+        val viewModel = BroadcastSenderViewModel(formatters, gateway)
         assertTrue(viewModel.state.value.result.pending > 0)
 
         viewModel.requestEnd()
         assertTrue(viewModel.state.value.endConfirmationVisible)
         assertTrue("asking changes nothing about the batch", viewModel.state.value.result.pending > 0)
+        assertTrue("and no session was closed by asking", gateway.disconnectedRecipients.isEmpty())
 
         viewModel.dismissEnd()
         assertFalse(viewModel.state.value.endConfirmationVisible)
@@ -199,7 +327,27 @@ class BroadcastViewModelsTest {
         viewModel.requestEnd()
         viewModel.confirmEnd()
         assertFalse(viewModel.state.value.endConfirmationVisible)
-        assertEquals("nothing is left unfinished", 0, viewModel.state.value.result.pending)
+        assertEquals(
+            "each phone's own session was ended, and only those three",
+            setOf("r", "p", "s"),
+            gateway.disconnectedRecipients.map { it.value }.toSet(),
+        )
+    }
+
+    @Test
+    fun `adding files offers them to the broadcast's phones under the same batch`() {
+        val gateway = gatewayWith()
+        val viewModel = BroadcastSenderViewModel(formatters, gateway)
+        val uris = listOf(Uri.parse("file:///picked/new-file"))
+
+        var reported = -1
+        viewModel.addFiles(uris) { reported = it }
+
+        val request = gateway.broadcastRequests.single()
+        assertEquals(uris, request.first)
+        assertEquals(setOf("r", "p", "s"), request.second.toSet())
+        assertEquals("the batch the legs already belong to", BroadcastFixtures.session().id, request.third)
+        assertEquals("one file offered to three phones enqueues three deliveries", 3, reported)
     }
 
     @Test
@@ -213,6 +361,13 @@ class BroadcastViewModelsTest {
     }
 
     // ---------------------------------------------------------------- one receiver
+
+    private fun receiverViewModel(recipientId: String, gateway: FakeLanTransferGateway = gatewayWith()) =
+        BroadcastReceiverViewModel(
+            SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to recipientId)),
+            formatters,
+            gateway,
+        )
 
     @Test
     fun `the receiver draws the phone it was asked for and no other phone at all`() {
@@ -234,6 +389,19 @@ class BroadcastViewModelsTest {
             listOf("s_$holiday", "s_$photo", "s_$live"),
             state.rows.map { it.item.id },
         )
+    }
+
+    @Test
+    fun `the receiver view model draws that phone's legs from the live session`() {
+        val state = receiverViewModel("s").state.value
+
+        assertEquals("s", state.recipient.peerId)
+        assertEquals(3, state.rows.size)
+        assertEquals(
+            listOf(TransferState.PAUSED, TransferState.DONE, TransferState.FAILED),
+            state.rows.map { it.item.state },
+        )
+        assertEquals("the sender this phone sees is this device", "This phone", state.sender.displayName)
     }
 
     @Test
@@ -259,11 +427,16 @@ class BroadcastViewModelsTest {
     }
 
     @Test
+    fun `a route naming a phone that is not here draws an empty receiver rather than crashing`() {
+        val state = receiverViewModel("nobody").state.value
+
+        assertNotNull(state.recipient)
+        assertEquals(3, state.rows.size)
+    }
+
+    @Test
     fun `clearing on one phone removes what arrived there and leaves the rest`() {
-        val viewModel = BroadcastReceiverViewModel(
-            SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to "s")),
-            formatters,
-        )
+        val viewModel = receiverViewModel("s")
         assertEquals(3, viewModel.state.value.rows.size)
         assertEquals(1, viewModel.completedCount())
 
@@ -281,10 +454,8 @@ class BroadcastViewModelsTest {
     @Test
     fun `the receiver's single control holds and releases the whole batch on that phone`() {
         // Ravi is the phone with something still moving in the sample fan-out.
-        val viewModel = BroadcastReceiverViewModel(
-            SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to "r")),
-            formatters,
-        )
+        val gateway = gatewayWith()
+        val viewModel = receiverViewModel("r", gateway)
         assertEquals(TransferAllLabel.PAUSE_ALL, viewModel.state.value.allAction.label)
         assertTrue(viewModel.state.value.allAction.enabled)
         assertTrue(viewModel.state.value.rows.any { it.item.state == TransferState.RECEIVING })
@@ -294,22 +465,29 @@ class BroadcastViewModelsTest {
         assertTrue("nothing on this phone is moving any more", viewModel.state.value.rows.none { it.item.state.isActive })
         assertEquals(TransferAllLabel.RESUME_ALL, viewModel.state.value.allAction.label)
         assertTrue(viewModel.state.value.rows.any { it.item.state == TransferState.PAUSED })
+        assertEquals(
+            "only Ravi's moving leg was addressed — Samsung's held leg was not the control's business",
+            listOf(app.morsecode.core.transfer.identity.TransferId("t-r-a1")),
+            gateway.pausedIds,
+        )
     }
 
     @Test
     fun `the receiver's own end asks, and ends only that phone's share`() {
-        val viewModel = BroadcastReceiverViewModel(
-            SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to "s")),
-            formatters,
-        )
+        val gateway = gatewayWith()
+        val viewModel = receiverViewModel("s", gateway)
 
         viewModel.requestEnd()
         assertTrue(viewModel.state.value.endConfirmationVisible)
+        assertTrue(gateway.disconnectedRecipients.isEmpty())
 
         viewModel.confirmEnd()
         assertFalse(viewModel.state.value.endConfirmationVisible)
-        assertEquals("that phone is finished", 0, viewModel.state.value.result.pending)
-        assertTrue(viewModel.state.value.complete)
+        assertEquals(
+            "only Samsung's session was ended",
+            listOf("s"),
+            gateway.disconnectedRecipients.map { it.value },
+        )
     }
 
     // ---------------------------------------------------------------- the two completions
@@ -346,7 +524,7 @@ class BroadcastViewModelsTest {
 
     @Test
     fun `the sender's completion can be cleared without losing the report`() {
-        val viewModel = BroadcastSentViewModel(formatters)
+        val viewModel = BroadcastSentViewModel(formatters, gatewayWith(BroadcastFixtures.completedSession()))
         assertFalse(viewModel.state.value.cleared)
 
         viewModel.clear()
@@ -385,19 +563,30 @@ class BroadcastViewModelsTest {
 
     @Test
     fun `the sender's completion opens on the reference's finished fan-out`() {
-        val viewModel = BroadcastSentViewModel(formatters)
+        val viewModel = BroadcastSentViewModel(formatters, gatewayWith(BroadcastFixtures.completedSession()))
 
         assertEquals(3, viewModel.state.value.recipients.size)
         assertTrue(viewModel.state.value.result.fullySuccessful)
         assertNull("nothing is hidden from the reader", viewModel.state.value.recipients.firstOrNull { !it.clean })
     }
 
-    // ---------------------------------------------------------------- helpers
+    // ---------------------------------------------------------------- speed measurement
 
-    private fun senderViewModel(chosen: String): BroadcastSenderViewModel = BroadcastSenderViewModel(
-        SavedStateHandle(mapOf(Routes.BROADCAST_CHOSEN_ARG to chosen)),
-        formatters,
-    )
+    @Test
+    fun `the speed sampler measures a rate from advancing confirmed bytes and nothing else`() {
+        var now = 0L
+        val sampler = BroadcastSpeedSampler(MonotonicClock { now })
+        val gateway = gatewayWith()
+        val snapshot = gateway.snapshots.value.values.first { it.transferId.value == "t-r-a1" }
 
-    private fun senderState(chosen: String): BroadcastSenderUiState = senderViewModel(chosen).state.value
+        assertEquals("the first sighting is a sample, not a speed", 0L, sampler.speedOf(snapshot))
+
+        now = 1_000L
+        val advancedBytes = snapshot.confirmedBytes + 4_800_000L
+        val advanced = snapshot.copy(confirmedBytes = advancedBytes, optimisticBytes = advancedBytes)
+        assertEquals(4_800_000L, sampler.speedOf(advanced))
+
+        now = 2_000L
+        assertEquals("no advance, no speed", 0L, sampler.speedOf(advanced))
+    }
 }

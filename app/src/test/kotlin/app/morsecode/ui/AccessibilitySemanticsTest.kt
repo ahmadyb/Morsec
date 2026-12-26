@@ -22,6 +22,7 @@ import app.morsecode.core.model.MediaItem
 import app.morsecode.core.model.MediaKind
 import app.morsecode.core.model.MorseFormatters
 import app.morsecode.core.model.ThemeMode
+import app.morsecode.transfer.FakeLanTransferGateway
 import app.morsecode.ui.TestLifecycleOwner
 import app.morsecode.ui.broadcast.BroadcastPickScreen
 import app.morsecode.ui.broadcast.BroadcastPickerViewModel
@@ -186,7 +187,7 @@ class AccessibilitySemanticsTest {
     }
 
     private fun showPicker() {
-        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters)
+        val viewModel = BroadcastPickerViewModel(SavedStateHandle(), formatters, FakeLanTransferGateway())
         composeTestRule.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides TestLifecycleOwner()) {
                 MorseTheme(themeMode = ThemeMode.DARK, reducedMotion = true) {

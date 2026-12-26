@@ -3,6 +3,7 @@ package app.morsecode.ui.broadcast
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import android.provider.OpenableColumns
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,9 +37,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morsecode.R
 import app.morsecode.core.design.component.MorseButton
+import app.morsecode.core.design.component.MorseButtonVariant
 import app.morsecode.core.design.component.MorseCard
 import app.morsecode.core.design.component.MorseEmptyState
 import app.morsecode.core.design.component.MorseListRow
@@ -93,16 +99,43 @@ public fun BroadcastPickScreen(
         state.selectedCount,
         state.selectedCount,
     )
+    val startFailed = stringResource(R.string.broadcast_start_failed)
+
+    // The batch is picked here, on the screen that shows it: names and sizes are read off
+    // the documents (off the main thread), and the bytes stay behind temporary grants until
+    // the broadcast stages its app-private copies at send time.
+    val pickScope = rememberCoroutineScope()
+    val resolver = context.contentResolver
+    val addFilesLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pickScope.launch {
+                val picked = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri -> resolvePickedBroadcastFile(resolver, uri) }
+                }
+                viewModel.addFiles(picked)
+            }
+        }
+    }
 
     BroadcastPickContent(
         state = state,
         onBack = onBack,
         onNavigate = onNavigate,
         onToggle = viewModel::toggle,
-        onRefresh = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onAddFiles = { addFilesLauncher.launch(arrayOf("*/*")) },
+        onRefresh = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { viewModel.refresh() } },
         onBroadcast = {
-            Toast.makeText(context, started, Toast.LENGTH_SHORT).show()
-            onBroadcastTo(viewModel.chosenToken())
+            viewModel.startBroadcast(
+                onStarted = {
+                    Toast.makeText(context, started, Toast.LENGTH_SHORT).show()
+                    onBroadcastTo(viewModel.chosenToken())
+                },
+                onFailed = {
+                    Toast.makeText(context, startFailed, Toast.LENGTH_LONG).show()
+                },
+            )
         },
     )
 }
@@ -116,6 +149,7 @@ internal fun BroadcastPickContent(
     onToggle: (String) -> Unit,
     onRefresh: () -> Unit,
     onBroadcast: () -> Unit,
+    onAddFiles: () -> Unit = {},
 ) {
     val colors = MorseTheme.colors
 
@@ -181,15 +215,26 @@ internal fun BroadcastPickContent(
             }
 
             item(key = "queue") {
-                PickFactRow(
-                    label = stringResource(R.string.broadcast_queue_label),
-                    value = pluralStringResource(
-                        R.plurals.broadcast_queue_files,
-                        state.batchFileCount,
-                        state.batchFileCount,
-                        state.batchBytes,
-                    ),
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PickFactRow(
+                        label = stringResource(R.string.broadcast_queue_label),
+                        value = pluralStringResource(
+                            R.plurals.broadcast_queue_files,
+                            state.batchFileCount,
+                            state.batchFileCount,
+                            state.batchBytes,
+                        ),
+                    )
+                    MorseButton(
+                        text = stringResource(R.string.transfer_add_files),
+                        onClick = onAddFiles,
+                        variant = MorseButtonVariant.WASH,
+                        modifier = Modifier.padding(horizontal = ScreenPadding),
+                    )
+                }
             }
 
             // The count the master prompt asks for, and the place the two-phone floor is
@@ -246,18 +291,20 @@ internal fun BroadcastPickContent(
                     MorseButton(
                         text = stringResource(R.string.broadcast_start, state.selectedCount),
                         onClick = onBroadcast,
-                        enabled = state.canStart,
+                        enabled = state.canStart && state.hasBatch,
                         fillWidth = true,
                     )
                     Text(
-                        text = if (state.canStart) {
-                            stringResource(R.string.broadcast_pick_hint)
-                        } else {
+                        text = if (!state.canStart) {
                             pluralStringResource(
                                 R.plurals.broadcast_pick_more,
                                 state.shortfall,
                                 state.shortfall,
                             )
+                        } else if (!state.hasBatch) {
+                            stringResource(R.string.broadcast_pick_needs_file)
+                        } else {
+                            stringResource(R.string.broadcast_pick_hint)
                         },
                         style = MorseTextStyles.meta,
                         color = colors.textTertiary,
@@ -376,3 +423,24 @@ private val BLIP_POSITIONS = listOf(
 
 /** `.card{padding:11px 14px}` for the picker's own fact rows. */
 private val CARD_PADDING = 14.dp
+
+/** Reads one picked document's display name and size, or null when it cannot be named. */
+private fun resolvePickedBroadcastFile(
+    resolver: android.content.ContentResolver,
+    uri: android.net.Uri,
+): PickedBroadcastFile? {
+    var name: String? = null
+    var size = 0L
+    runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    name = cursor.getString(0)
+                    if (!cursor.isNull(1)) size = cursor.getLong(1)
+                }
+            }
+    }
+    val safeName = name?.substringAfterLast('/')?.substringAfterLast('\\')
+        ?.takeIf { it.isNotBlank() } ?: return null
+    return PickedBroadcastFile(uri = uri, name = safeName, sizeBytes = size.coerceAtLeast(0L))
+}

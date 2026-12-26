@@ -25,6 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -35,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.morsecode.R
@@ -97,15 +101,39 @@ public fun BroadcastSenderScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gate = rememberFeatureGate()
+    val context = LocalContext.current
+    val addedNone = stringResource(R.string.transfer_added_none)
+    val addedOneFormat = stringResource(R.string.transfer_added_one)
+    val addedManyFormat = stringResource(R.string.transfer_added_many)
+
+    // Add files is a real system picker: documents are staged app-privately and offered to
+    // every phone in this broadcast, each through its own session.
+    val addFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addFiles(uris) { count ->
+                val message = when (count) {
+                    0 -> addedNone
+                    1 -> addedOneFormat.format(count)
+                    else -> addedManyFormat.format(count)
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     BroadcastSenderContent(
         state = state,
         onBack = onBack,
         onNavigate = onNavigate,
+        onPause = { row -> viewModel.pause(row.key.recipientId, row.key.fileId) },
+        onResume = { row -> viewModel.resume(row.key.recipientId, row.key.fileId) },
+        onCancel = { row -> viewModel.cancel(row.key.recipientId, row.key.fileId) },
         onRetry = { row -> viewModel.retry(row.key.recipientId, row.key.fileId) },
         onToggleAll = viewModel::toggleAll,
-        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
-        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { } },
+        onAddFiles = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { addFilesLauncher.launch(arrayOf("*/*")) } },
+        onBackground = { gate.run(FeatureArea.SESSIONS_AND_BROADCAST) { viewModel.background() } },
         onRequestEnd = viewModel::requestEnd,
         onConfirmEnd = {
             viewModel.confirmEnd()
@@ -123,6 +151,9 @@ internal fun BroadcastSenderContent(
     state: BroadcastSenderUiState,
     onBack: () -> Unit,
     onNavigate: (MorseDestination) -> Unit,
+    onPause: (BroadcastDeliveryRow) -> Unit = {},
+    onResume: (BroadcastDeliveryRow) -> Unit = {},
+    onCancel: (BroadcastDeliveryRow) -> Unit = {},
     onRetry: (BroadcastDeliveryRow) -> Unit,
     onToggleAll: () -> Unit,
     onAddFiles: () -> Unit,
@@ -147,6 +178,9 @@ internal fun BroadcastSenderContent(
             items(state.files, key = { it.file.id }) { file ->
                 BroadcastFileBlock(
                     row = file,
+                    onPause = onPause,
+                    onResume = onResume,
+                    onCancel = onCancel,
                     onRetry = onRetry,
                     onOpenRecipient = onOpenRecipient,
                 )
@@ -185,6 +219,9 @@ internal fun BroadcastSenderContent(
 @Composable
 private fun BroadcastFileBlock(
     row: BroadcastFileRow,
+    onPause: (BroadcastDeliveryRow) -> Unit,
+    onResume: (BroadcastDeliveryRow) -> Unit,
+    onCancel: (BroadcastDeliveryRow) -> Unit,
     onRetry: (BroadcastDeliveryRow) -> Unit,
     onOpenRecipient: (String) -> Unit,
 ) {
@@ -244,6 +281,9 @@ private fun BroadcastFileBlock(
         row.recipients.forEach { delivery ->
             BroadcastRecipientRow(
                 row = delivery,
+                onPause = { onPause(delivery) },
+                onResume = { onResume(delivery) },
+                onCancel = { onCancel(delivery) },
                 onRetry = { onRetry(delivery) },
                 onOpenRecipient = { onOpenRecipient(delivery.recipient.peerId) },
             )
@@ -264,6 +304,9 @@ private fun BroadcastFileBlock(
 @Composable
 private fun BroadcastRecipientRow(
     row: BroadcastDeliveryRow,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
     onRetry: () -> Unit,
     onOpenRecipient: () -> Unit,
 ) {
@@ -333,6 +376,39 @@ private fun BroadcastRecipientRow(
             style = transferChipStyle(row.state),
         )
 
+        // This delivery's own controls, from the same matrix the duplex rows use: a held
+        // leg offers resume, a moving one pause, an unfinished one cancel, a failed one
+        // retry — and a delivered one nothing at all.
+        if (row.actions.pause) {
+            MorseIconButton(
+                iconRes = MorseIcons.pause,
+                contentDescription = stringResource(R.string.transfer_pause_file, row.fileName),
+                onClick = onPause,
+                tint = colors.textSecondary,
+                size = metrics.iconButtonSizeSmall,
+                glyph = metrics.iconButtonGlyphSmall,
+            )
+        }
+        if (row.actions.resume) {
+            MorseIconButton(
+                iconRes = MorseIcons.play,
+                contentDescription = stringResource(R.string.transfer_resume_file, row.fileName),
+                onClick = onResume,
+                tint = colors.textSecondary,
+                size = metrics.iconButtonSizeSmall,
+                glyph = metrics.iconButtonGlyphSmall,
+            )
+        }
+        if (row.actions.cancel) {
+            MorseIconButton(
+                iconRes = MorseIcons.close,
+                contentDescription = stringResource(R.string.transfer_cancel_file, row.fileName),
+                onClick = onCancel,
+                tint = colors.textSecondary,
+                size = metrics.iconButtonSizeSmall,
+                glyph = metrics.iconButtonGlyphSmall,
+            )
+        }
         if (row.actions.retry) {
             MorseIconButton(
                 iconRes = MorseIcons.refresh,
