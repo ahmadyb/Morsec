@@ -338,11 +338,22 @@ public class FakeLanTransferGateway(
         return changed
     }
 
+    /**
+     * Fixture peer ids are short UI labels ("r", "p", ...), but a wire
+     * [PeerInstanceId] is a 32-char hex discovery value. Derive a stable valid
+     * one from the label so seeded discovery can carry the fixture without
+     * inventing validation exceptions the production path never throws.
+     */
+    private fun fixturePeerInstanceId(peerId: String): PeerInstanceId {
+        val hex = peerId.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return PeerInstanceId(hex.padStart(32, '0').takeLast(32))
+    }
+
     private fun Peer.toDiscoveredPeerForSeed(): DiscoveredPeer {
         val wireTransport = if (transport == TransportKind.WEB) TransportKind.LAN else transport
         return DiscoveredPeer(
             advertisement = PeerAdvertisement(
-                peerInstanceId = PeerInstanceId(peerId),
+                peerInstanceId = fixturePeerInstanceId(peerId),
                 displayName = displayName,
                 appVersion = "1.0",
                 transport = wireTransport,

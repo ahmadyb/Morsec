@@ -328,8 +328,19 @@ class LanBroadcastIsolationApi23Test {
         // Room stores are handed to fresh engines. Nothing secret is restored — the new leg
         // re-authenticates from scratch and adopts the persisted rows.
         first.closeEngines()
-        // The receiver's durable frontier survived the death in Room (teardown folds the
-        // interrupted legs back to retryable at their confirmed offsets; nothing is
+        // Process death has no teardown grace period in production (the old writer is
+        // simply gone), but close() here only requests a stop: the old engines fold
+        // their interrupted legs back to retryable at their confirmed frontiers on
+        // their worker threads. Wait for both folds to be durable before re-pairing,
+        // or the fresh engines would adopt rows the dying ones are still rewriting.
+        awaitState("both legs folded to retryable at their durable frontiers") {
+            val senderRow = (first.senderStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
+            val receiverRow = (first.receiverStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
+            senderRow?.state == TransferState.FAILED_RETRYABLE &&
+                receiverRow?.state == TransferState.FAILED_RETRYABLE &&
+                (receiverRow?.confirmedBytes ?: 0L) >= 65_536L
+        }
+        // The receiver's durable frontier survived the death in Room (nothing is
         // cancelled or rewound).
         val persistedBeforeDeath =
             (first.receiverStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
