@@ -145,10 +145,10 @@ public class ConscryptApi23CompatibilityTest {
             assertNull(Conscrypt.exportKeyingMaterial(clientEngine, label, context, 32))
             assertNull(Conscrypt.exportKeyingMaterial(serverEngine, label, context, 32))
 
-            driveEngineHandshake(clientEngine, serverEngine, tamperServerFlight = false)
-
-            assertEquals(SSLEngineResult.HandshakeStatus.FINISHED, clientEngine.handshakeStatus)
-            assertEquals(SSLEngineResult.HandshakeStatus.FINISHED, serverEngine.handshakeStatus)
+            val (clientDone, serverDone) =
+                driveEngineHandshake(clientEngine, serverEngine, tamperServerFlight = false)
+            assertTrue("client engine handshake finished", clientDone)
+            assertTrue("server engine handshake finished", serverDone)
             assertEquals("TLSv1.3", clientEngine.session.protocol)
             assertEquals("TLSv1.3", serverEngine.session.protocol)
             assertEquals(1, clientEngine.session.peerCertificates.size)
@@ -172,18 +172,19 @@ public class ConscryptApi23CompatibilityTest {
             val badClient = engine(clientContext, clientMode = true)
             val badServer = engine(serverContext, clientMode = false)
             var refused = false
+            var badClientDone = false
+            var badServerDone = false
             try {
-                driveEngineHandshake(badClient, badServer, tamperServerFlight = true)
+                val done = driveEngineHandshake(badClient, badServer, tamperServerFlight = true)
+                badClientDone = done.first
+                badServerDone = done.second
             } catch (_: SSLHandshakeException) {
                 refused = true
             }
-            if (!refused) {
-                assertTrue(
-                    "tampered handshake must not finish on both sides",
-                    badClient.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED ||
-                        badServer.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED,
-                )
-            }
+            assertTrue(
+                "tampered handshake must not finish on both sides",
+                refused || !badClientDone || !badServerDone,
+            )
             assertNull(Conscrypt.exportKeyingMaterial(badClient, label, context, 32))
             assertNull(Conscrypt.exportKeyingMaterial(badServer, label, context, 32))
         } finally {
@@ -201,7 +202,7 @@ public class ConscryptApi23CompatibilityTest {
         client: SSLEngine,
         server: SSLEngine,
         tamperServerFlight: Boolean,
-    ) {
+    ): Pair<Boolean, Boolean> {
         val toServer = mutableListOf<ByteArray>()
         val toClient = mutableListOf<ByteArray>()
         val clientPending = ByteBuffer.allocate(256 * 1024)
@@ -209,65 +210,90 @@ public class ConscryptApi23CompatibilityTest {
         val plain = ByteBuffer.allocate(64 * 1024)
         val out = ByteBuffer.allocate(256 * 1024)
         var tampered = false
+        var clientDone = false
+        var serverDone = false
         var guard = 0
-        while (client.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED ||
-            server.handshakeStatus != SSLEngineResult.HandshakeStatus.FINISHED
-        ) {
+        // Completion is latched, never re-polled for: an engine may report FINISHED only
+        // transiently (in the completing step's result, or at one poll) before settling to
+        // NOT_HANDSHAKING, so waiting to observe FINISHED on both sides at the same instant
+        // can miss it forever. The exporter itself is the final proof, asserted by the caller.
+        while (!clientDone || !serverDone) {
             if (++guard > 512) {
-                if (tamperServerFlight) return
+                if (tamperServerFlight) return clientDone to serverDone
                 fail("engine handshake did not converge")
             }
-            when (client.handshakeStatus) {
-                SSLEngineResult.HandshakeStatus.NEED_WRAP ->
-                    engineWrapStep(client, out)?.let { toServer.add(it) }
-                SSLEngineResult.HandshakeStatus.FINISHED,
-                SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> Unit
-                else -> {
-                    // NEED_UNWRAP (and its again-variant): consume whatever ciphertext is queued.
-                    if (engineUnwrapStep(client, clientPending, toClient, plain) ==
-                        SSLEngineResult.Status.CLOSED
-                    ) {
-                        if (tamperServerFlight) return
-                        fail("client engine closed during honest handshake")
+            if (client.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) clientDone = true
+            if (server.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) serverDone = true
+            if (!clientDone) {
+                when (client.handshakeStatus) {
+                    SSLEngineResult.HandshakeStatus.NEED_WRAP -> {
+                        val (bytes, result) = engineWrapStep(client, out)
+                        if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
+                            clientDone = true
+                        }
+                        bytes?.let { toServer.add(it) }
+                    }
+                    SSLEngineResult.HandshakeStatus.FINISHED -> clientDone = true
+                    SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> Unit
+                    else -> {
+                        // NEED_UNWRAP (and its again-variant): consume whatever is queued.
+                        val result = engineUnwrapStep(client, clientPending, toClient, plain)
+                        if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
+                            clientDone = true
+                        }
+                        if (result.status == SSLEngineResult.Status.CLOSED) {
+                            if (tamperServerFlight) return clientDone to serverDone
+                            fail("client engine closed during honest handshake")
+                        }
                     }
                 }
             }
-            when (server.handshakeStatus) {
-                SSLEngineResult.HandshakeStatus.NEED_WRAP ->
-                    engineWrapStep(server, out)?.let { flight ->
-                        if (tamperServerFlight && !tampered && flight.isNotEmpty()) {
-                            tampered = true
-                            val copy = flight.copyOf()
-                            val at = copy.size / 2
-                            copy[at] = (copy[at].toInt() xor 0x01).toByte()
-                            toClient.add(copy)
-                        } else {
-                            toClient.add(flight)
+            if (!serverDone) {
+                when (server.handshakeStatus) {
+                    SSLEngineResult.HandshakeStatus.NEED_WRAP -> {
+                        val (flight, result) = engineWrapStep(server, out)
+                        if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
+                            serverDone = true
+                        }
+                        flight?.let { bytes ->
+                            if (tamperServerFlight && !tampered && bytes.isNotEmpty()) {
+                                tampered = true
+                                val copy = bytes.copyOf()
+                                val at = copy.size / 2
+                                copy[at] = (copy[at].toInt() xor 0x01).toByte()
+                                toClient.add(copy)
+                            } else {
+                                toClient.add(bytes)
+                            }
                         }
                     }
-                SSLEngineResult.HandshakeStatus.FINISHED,
-                SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> Unit
-                else -> {
-                    if (engineUnwrapStep(server, serverPending, toServer, plain) ==
-                        SSLEngineResult.Status.CLOSED
-                    ) {
-                        if (tamperServerFlight) return
-                        fail("server engine closed during honest handshake")
+                    SSLEngineResult.HandshakeStatus.FINISHED -> serverDone = true
+                    SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> Unit
+                    else -> {
+                        val result = engineUnwrapStep(server, serverPending, toServer, plain)
+                        if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
+                            serverDone = true
+                        }
+                        if (result.status == SSLEngineResult.Status.CLOSED) {
+                            if (tamperServerFlight) return clientDone to serverDone
+                            fail("server engine closed during honest handshake")
+                        }
                     }
                 }
             }
         }
+        return clientDone to serverDone
     }
 
-    private fun engineWrapStep(engine: SSLEngine, out: ByteBuffer): ByteArray? {
+    private fun engineWrapStep(engine: SSLEngine, out: ByteBuffer): Pair<ByteArray?, SSLEngineResult> {
         out.clear()
         val result = engine.wrap(ByteBuffer.allocate(0), out)
         assertEquals(SSLEngineResult.Status.OK, result.status)
-        if (result.bytesProduced() == 0) return null
+        if (result.bytesProduced() == 0) return null to result
         out.flip()
         val produced = ByteArray(out.remaining())
         out.get(produced)
-        return produced
+        return produced to result
     }
 
     private fun engineUnwrapStep(
@@ -275,7 +301,7 @@ public class ConscryptApi23CompatibilityTest {
         pending: ByteBuffer,
         queue: MutableList<ByteArray>,
         plain: ByteBuffer,
-    ): SSLEngineResult.Status {
+    ): SSLEngineResult {
         // pending is kept in write mode between steps, unconsumed bytes at the front.
         if (pending.position() == 0 && queue.isNotEmpty()) {
             pending.put(queue.removeAt(0))
@@ -287,7 +313,11 @@ public class ConscryptApi23CompatibilityTest {
                 pending.put(chunk)
             }
         }
-        if (pending.position() == 0) return SSLEngineResult.Status.BUFFER_UNDERFLOW
+        if (pending.position() == 0) {
+            return SSLEngineResult(
+                SSLEngineResult.Status.BUFFER_UNDERFLOW, engine.handshakeStatus, 0, 0,
+            )
+        }
         pending.flip()
         plain.clear()
         val result = engine.unwrap(pending, plain)
@@ -295,10 +325,10 @@ public class ConscryptApi23CompatibilityTest {
         if (result.status == SSLEngineResult.Status.BUFFER_UNDERFLOW ||
             result.status == SSLEngineResult.Status.CLOSED
         ) {
-            return result.status
+            return result
         }
         assertEquals(SSLEngineResult.Status.OK, result.status)
-        return result.status
+        return result
     }
 
     private fun engineWrap(engine: SSLEngine, plaintext: ByteArray): ByteArray {
