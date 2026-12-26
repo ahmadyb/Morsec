@@ -13,8 +13,10 @@ import app.morsecode.core.storage.transfer.SourceFingerprintResult
 import app.morsecode.core.storage.transfer.TransferSource
 import app.morsecode.core.transfer.identity.BatchId
 import app.morsecode.core.transfer.identity.FileId
+import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import app.morsecode.core.transfer.identity.TransferId
+import app.morsecode.core.transfer.integrity.Sha256Digest
 import app.morsecode.core.transfer.model.TransferSnapshot
 import app.morsecode.core.transfer.persistence.TransferSnapshotStore
 import app.morsecode.core.transfer.session.ControlConnectionListener
@@ -42,6 +44,7 @@ import app.morsecode.transport.lan.payload.lanSha256OfSource
 import app.morsecode.transport.lan.payload.openLanTransferSession
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +55,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -59,16 +63,24 @@ import javax.inject.Singleton
 
 /**
  * Owns the live LAN session lifecycle for the app: discovery, connection, pairing and the
- * transfer engine over the paired session.
+ * transfer engines over the paired sessions.
  *
  * One coordinator per process. It is the only component that may turn a control session into a
  * transfer session, and it does so exactly once per pairing: when the entered-code pairing
- * reports Authenticated, [openLanTransferSession] surrenders the wire to the engine. Before
- * that moment no payload byte can move; after it the control session's own API is dead and
- * every transfer command funnels through the engine session held here.
+ * reports Authenticated, [openLanTransferSession] surrenders that recipient's wire to its own
+ * engine. Before that moment no payload byte can move for that recipient; after it the control
+ * session's own API is dead and every transfer command for that recipient funnels through its
+ * engine session.
  *
- * Threading: provider callbacks arrive on transport threads and engine snapshots on the engine
- * worker. Everything crossing between them is a [StateFlow], so no callback ever blocks on the
+ * Milestone 9 holds several recipients at once, each keyed by [RecipientId] derived from the
+ * remote peer instance id in its negotiated session. Nothing is shared between recipients: no
+ * session, operation, engine, authority, key or socket. The map is capped at
+ * [MAX_RECIPIENT_SESSIONS] -- the transport's own control-session permit bound -- and excess
+ * pairing attempts are refused rather than queued into silence. A recipient that fails or
+ * disconnects is marked and closed on its own; the others keep running.
+ *
+ * Threading: provider callbacks arrive on transport threads and engine snapshots on engine
+ * workers. Everything crossing between them is a [StateFlow], so no callback ever blocks on the
  * UI, and the suspend commands are safe to call from a view-model scope.
  */
 @Singleton
@@ -80,9 +92,9 @@ public class LanTransferCoordinator @Inject constructor(
     override val store: TransferSnapshotStore,
 ) : LanTransferGateway {
 
-    /** Where this coordinator's session lifecycle currently stands. */
+    /** Where this coordinator's session lifecycle currently stands, across all recipients. */
     public sealed interface ConnectionState {
-        /** No discovery running. */
+        /** No discovery running and no recipient engaged. */
         public data object Idle : ConnectionState
 
         /** Discovery lease held; peers are arriving. */
@@ -94,12 +106,23 @@ public class LanTransferCoordinator @Inject constructor(
         /** Entered-code pairing with [peerName] is waiting on the human. */
         public data class Pairing(public val peerName: String) : ConnectionState
 
-        /** Paired and surrendered: the transfer engine owns the wire. */
+        /** At least one recipient is paired and surrendered: its engine owns the wire. */
         public data class Connected(public val peerName: String) : ConnectionState
 
         /** The last step failed; [reason] is a stable machine-readable code. */
         public data class Failed(public val reason: String) : ConnectionState
     }
+
+    /** One recipient's live engagement. Every field is that recipient's alone. */
+    private class LiveSession(
+        val recipientId: RecipientId,
+        var peerName: String,
+        var state: RecipientSessionState,
+        var pairable: PairableControlSession? = null,
+        var operation: SecureSessionOperation? = null,
+        var engine: LanTransferSession? = null,
+        var activationLatch: CompletableDeferred<Boolean>? = null,
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clock = MonotonicClock { SystemClock.elapsedRealtime() }
@@ -114,19 +137,23 @@ public class LanTransferCoordinator @Inject constructor(
     override val prompts: StateFlow<PairingPromptState.Prompt?> = promptState.prompts
 
     private val mutableSnapshots = MutableStateFlow<Map<TransferId, TransferSnapshot>>(emptyMap())
-    /** Latest engine snapshot per transfer, inbound and outbound together. */
+    /** Latest engine snapshot per transfer, every recipient's merged together. */
     override val snapshots: StateFlow<Map<TransferId, TransferSnapshot>> = mutableSnapshots.asStateFlow()
 
     private val mutableConnection = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
-    /** The session lifecycle state, for screens to render honestly. */
+    /** The headline lifecycle state (derived from the recipients), for screens to render honestly. */
     override val connection: StateFlow<ConnectionState> = mutableConnection.asStateFlow()
+
+    private val mutableRecipients = MutableStateFlow<List<RecipientInfo>>(emptyList())
+    /** Every engaged recipient in its own independent state; see [RecipientInfo]. */
+    override val recipients: StateFlow<List<RecipientInfo>> = mutableRecipients.asStateFlow()
 
     private val lifecycleLock = Any()
     private var lease: DiscoveryLease? = null
-    private var session: PairableControlSession? = null
-    private var operation: SecureSessionOperation? = null
-    private var engine: LanTransferSession? = null
-    private var connectedPeerName: String = "Peer"
+    private val sessions = LinkedHashMap<RecipientId, LiveSession>()
+    private val transferOwners = mutableMapOf<TransferId, RecipientId>()
+    private var primaryRecipientId: RecipientId? = null
+    private var lastFailureCode: String? = null
 
     private val discoveryListener = object : DiscoveryListener {
         override fun onDiscoveryChanged(
@@ -138,14 +165,14 @@ public class LanTransferCoordinator @Inject constructor(
         }
 
         override fun onIncomingControlSession(result: ControlConnectionResult.Connected) {
-            beginPairing(result.session)
+            beginPairing(result.session, peerNameHint = null)
         }
     }
 
     /** Starts discovery under the user's configured device name. No-op when already running. */
     override fun startDiscovery() {
         synchronized(lifecycleLock) {
-            if (lease != null || engine != null) return
+            if (lease != null) return
         }
         scope.launch {
             val configured = settings.settings.first().deviceName?.takeIf { it.isNotBlank() }
@@ -155,69 +182,136 @@ public class LanTransferCoordinator @Inject constructor(
             )
             when (val started = provider.start(request, discoveryListener)) {
                 is DiscoveryStartResult.Started -> {
-                    synchronized(lifecycleLock) { lease = started.lease }
-                    mutableConnection.value = ConnectionState.Discovering
+                    synchronized(lifecycleLock) {
+                        lease = started.lease
+                        lastFailureCode = null
+                        refreshConnectionLocked()
+                    }
                 }
                 is DiscoveryStartResult.Failed -> {
-                    mutableConnection.value = ConnectionState.Failed(started.failure.code.id)
+                    synchronized(lifecycleLock) {
+                        lastFailureCode = started.failure.code.id
+                        refreshConnectionLocked()
+                    }
                 }
             }
         }
     }
 
-    /** Stops discovery and releases its lease. A live paired session is not affected. */
+    /** Stops discovery and releases its lease. Live recipient sessions are not affected. */
     override fun stopDiscovery() {
         val held = synchronized(lifecycleLock) {
+            if (sessions.isNotEmpty()) return
             val current = lease
             lease = null
             current
         }
         held?.close()
-        if (engine == null) {
-            mutableConnection.value = ConnectionState.Idle
-        }
+        synchronized(lifecycleLock) { refreshConnectionLocked() }
     }
 
     /** Connects to a discovered peer and begins entered-code pairing once connected. */
     override fun connectSelected(peer: DiscoveredPeer) {
-        val held = synchronized(lifecycleLock) { lease } ?: return
-        connectedPeerName = peer.advertisement.displayName
-        mutableConnection.value = ConnectionState.Connecting(peer.advertisement.displayName)
+        val recipientId = RecipientId(peer.peerInstanceId.value)
+        val held = synchronized(lifecycleLock) {
+            val existing = sessions[recipientId]
+            if (existing != null && existing.state != RecipientSessionState.FAILED) {
+                // Already engaged with this recipient: a second tap changes nothing.
+                return
+            }
+            if (sessions.size >= MAX_RECIPIENT_SESSIONS && existing == null) {
+                lastFailureCode = FAILURE_RECIPIENT_LIMIT
+                refreshConnectionLocked()
+                return
+            }
+            existing?.activationLatch?.complete(false)
+            val fresh = LiveSession(
+                recipientId = recipientId,
+                peerName = peer.advertisement.displayName,
+                state = RecipientSessionState.CONNECTING,
+                activationLatch = CompletableDeferred(),
+            )
+            sessions[recipientId] = fresh
+            lastFailureCode = null
+            publishRecipientsLocked()
+            refreshConnectionLocked()
+            lease
+        } ?: return
         held.connectSelected(
             peer.peerInstanceId,
             ControlConnectionListener { result ->
                 when (result) {
-                    is ControlConnectionResult.Connected -> beginPairing(result.session)
+                    is ControlConnectionResult.Connected -> beginPairing(result.session, peer.advertisement.displayName)
                     is ControlConnectionResult.Failed -> {
-                        mutableConnection.value = ConnectionState.Failed(result.failure.code.id)
+                        failRecipient(recipientId, result.failure.code.id)
                     }
                 }
             },
         )
     }
 
-    /** The display name for a peer instance id from the latest discovery snapshot, if known. */
-    override fun peerNameFor(peerInstanceId: String): String? =
-        mutablePeers.value.firstOrNull { it.peerInstanceId.value == peerInstanceId }
+    /** The display name for a peer instance id from discovery or from a live recipient session. */
+    override fun peerNameFor(peerInstanceId: String): String? {
+        synchronized(lifecycleLock) { sessions[RecipientId(peerInstanceId)] }?.let { return it.peerName }
+        return mutablePeers.value.firstOrNull { it.peerInstanceId.value == peerInstanceId }
             ?.advertisement?.displayName
+    }
 
-    private fun beginPairing(connected: ControlSession) {
+    /**
+     * Begins entered-code pairing for one freshly connected control session.
+     *
+     * The recipient is whoever the negotiated session names as remote: identity comes from the
+     * negotiation itself, never from which callback happened to deliver the session. Pairing
+     * one recipient never disturbs another; re-pairing the same recipient replaces only that
+     * recipient's previous attempt.
+     */
+    private fun beginPairing(connected: ControlSession, peerNameHint: String?) {
         val pairable = connected as? PairableControlSession
         if (pairable == null) {
             connected.close()
-            mutableConnection.value = ConnectionState.Failed(FAILURE_UNSUPPORTED_SESSION)
+            synchronized(lifecycleLock) {
+                lastFailureCode = FAILURE_UNSUPPORTED_SESSION
+                refreshConnectionLocked()
+            }
             return
         }
-        // One live pairing at a time: a fresh connection replaces any previous pairing attempt.
+        val recipientId = RecipientId(connected.negotiated.remoteProfile.peerInstanceId.value)
+        val peerName = peerNameHint
+            ?: connected.negotiated.remoteProfile.displayName.takeIf { it.isNotBlank() }
+            ?: "Peer"
         synchronized(lifecycleLock) {
-            operation?.cancel()
-            operation = null
-            engine?.close()
-            engine = null
-            session?.close()
-            session = pairable
+            val existing = sessions[recipientId]
+            if (existing == null && sessions.size >= MAX_RECIPIENT_SESSIONS) {
+                // At the transport's permit bound: refuse this pairing rather than evicting a
+                // live recipient or silently queuing it.
+                runCatching { pairable.close() }
+                lastFailureCode = FAILURE_RECIPIENT_LIMIT
+                refreshConnectionLocked()
+                return
+            }
+            // Same-recipient replacement: close only this recipient's previous attempt, but
+            // keep its activation latch -- a broadcast enqueue may already be awaiting it.
+            closeSessionLocked(existing, completeLatch = false)
+            if (existing != null) {
+                existing.peerName = peerName
+                existing.state = RecipientSessionState.PAIRING
+                existing.pairable = pairable
+                if (existing.activationLatch == null) {
+                    existing.activationLatch = CompletableDeferred()
+                }
+            } else {
+                sessions[recipientId] = LiveSession(
+                    recipientId = recipientId,
+                    peerName = peerName,
+                    state = RecipientSessionState.PAIRING,
+                    pairable = pairable,
+                    activationLatch = CompletableDeferred(),
+                )
+            }
+            lastFailureCode = null
+            publishRecipientsLocked()
+            refreshConnectionLocked()
         }
-        mutableConnection.value = ConnectionState.Pairing(connectedPeerName)
         val started = pairable.beginSecurePairing(
             object : SecurePairingListener {
                 // The legacy SAS approval callback: the entered-code path never fires it, and
@@ -226,22 +320,25 @@ public class LanTransferCoordinator @Inject constructor(
 
                 override fun onCompleted(result: SecurePairingResult) {
                     when (result) {
-                        is SecurePairingResult.Authenticated -> activateEngine(pairable)
+                        is SecurePairingResult.Authenticated -> activateEngine(recipientId, pairable)
                         is SecurePairingResult.Failed -> {
-                            mutableConnection.value = ConnectionState.Failed(result.failure.code.id)
-                            synchronized(lifecycleLock) {
-                                if (session === pairable) session = null
-                            }
-                            pairable.close()
+                            failRecipient(recipientId, result.failure.code.id)
                         }
                     }
                 }
             },
         )
-        synchronized(lifecycleLock) { operation = started }
+        synchronized(lifecycleLock) {
+            val live = sessions[recipientId]
+            if (live != null && live.pairable === pairable) {
+                live.operation = started
+            } else {
+                runCatching { started.cancel() }
+            }
+        }
     }
 
-    private fun activateEngine(pairable: PairableControlSession) {
+    private fun activateEngine(recipientId: RecipientId, pairable: PairableControlSession) {
         val opened = openLanTransferSession(
             pairable,
             LanTransferSessionConfig(
@@ -250,29 +347,44 @@ public class LanTransferCoordinator @Inject constructor(
                 receivedDir = receivedDir,
                 clock = clock,
                 onControl = {},
-                listener = { snapshot ->
-                    mutableSnapshots.update { it + (snapshot.transferId to snapshot) }
-                },
+                listener = { snapshot -> onEngineSnapshot(recipientId, snapshot) },
             ),
         )
         if (opened == null) {
-            mutableConnection.value = ConnectionState.Failed(FAILURE_TRANSFER_UNAVAILABLE)
-            pairable.close()
+            failRecipient(recipientId, FAILURE_TRANSFER_UNAVAILABLE)
             return
         }
-        synchronized(lifecycleLock) { engine = opened }
-        // Fold in whatever the engine already knows (adopted deliveries report on creation).
-        mutableSnapshots.update { current ->
-            current + opened.snapshots().associateBy { it.transferId }
+        synchronized(lifecycleLock) {
+            val live = sessions[recipientId]
+            if (live == null || live.pairable !== pairable) {
+                runCatching { opened.close() }
+                return
+            }
+            live.engine = opened
+            live.state = RecipientSessionState.CONNECTED
+            if (primaryRecipientId == null) primaryRecipientId = recipientId
+            live.activationLatch?.complete(true)
+            publishRecipientsLocked()
+            refreshConnectionLocked()
         }
-        mutableConnection.value = ConnectionState.Connected(connectedPeerName)
-        // The paired session now counts on the foreground service to outlive the screen: this
-        // is the point the transfer becomes background work, not UI work.
+        // Fold in whatever the engine already knows (adopted deliveries report on creation).
+        for (snapshot in opened.snapshots()) {
+            onEngineSnapshot(recipientId, snapshot)
+        }
+        // The paired sessions now count on the foreground service to outlive the screen: this
+        // is the point transfers become background work, not UI work.
         ensureServiceRunning()
     }
 
+    private fun onEngineSnapshot(recipientId: RecipientId, snapshot: TransferSnapshot) {
+        synchronized(lifecycleLock) {
+            transferOwners[snapshot.transferId] = recipientId
+        }
+        mutableSnapshots.update { it + (snapshot.transferId to snapshot) }
+    }
+
     /**
-     * Offers one picked file to the paired peer.
+     * Offers one file to the primary paired peer.
      *
      * The source is fingerprinted and hashed here, off the caller's thread: a source that
      * cannot be read fully, or whose size is unknown, is refused before anything reaches the
@@ -284,49 +396,37 @@ public class LanTransferCoordinator @Inject constructor(
         relativePath: RelativeTransferPath,
         mimeType: String,
     ): LanTransferCommandResult {
-        val active = synchronized(lifecycleLock) { engine }
+        val target = synchronized(lifecycleLock) { primaryConnectedLocked() }
             ?: return LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
-        val fingerprint = withContext(Dispatchers.IO) { source.fingerprint() }
-        val captured = (fingerprint as? SourceFingerprintResult.Available)?.fingerprint
-            ?: return LanTransferCommandResult.Refused(LanTransferRefusal.SOURCE_CHANGED)
-        val totalBytes = captured.sizeBytes
-            ?: return LanTransferCommandResult.Refused(LanTransferRefusal.SOURCE_CHANGED)
-        val digest = withContext(Dispatchers.IO) { lanSha256OfSource(source) }
-            ?: return LanTransferCommandResult.Refused(LanTransferRefusal.SOURCE_CHANGED)
-        val spec = LanOutboundSpec(
+        val leg = fingerprintLeg(source, displayName, relativePath, mimeType) ?: return refusedSourceChanged()
+        return enqueueLeg(
+            session = target,
+            source = source,
+            leg = leg,
             transferId = TransferId(UUID.randomUUID().toString()),
             batchId = BatchId(UUID.randomUUID().toString()),
             fileId = FileId(UUID.randomUUID().toString()),
-            displayName = displayName,
-            relativePath = relativePath,
-            mimeType = mimeType,
-            lastModifiedEpochMillis = captured.lastModifiedEpochMillis,
-            totalBytes = totalBytes,
-            expectedSha256 = digest,
-            source = source,
-            storedFingerprint = captured,
         )
-        return active.enqueueOutbound(spec)
     }
 
-    /** Pauses one delivery. Refused (SESSION_CLOSED) when no engine session is live. */
+    /** Pauses one delivery on its own recipient's engine. */
     override suspend fun pause(transferId: TransferId): LanTransferCommandResult =
-        synchronized(lifecycleLock) { engine }?.pause(transferId)
+        engineFor(transferId)?.pause(transferId)
             ?: LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
 
     /** Resumes one paused delivery through re-negotiation at its confirmed offset. */
     override suspend fun resume(transferId: TransferId): LanTransferCommandResult =
-        synchronized(lifecycleLock) { engine }?.resume(transferId)
+        engineFor(transferId)?.resume(transferId)
             ?: LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
 
     /** Cancels one delivery; an inbound partial is deleted, never published. */
     override suspend fun cancel(transferId: TransferId, reason: String): LanTransferCommandResult =
-        synchronized(lifecycleLock) { engine }?.cancel(transferId, reason)
+        engineFor(transferId)?.cancel(transferId, reason)
             ?: LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
 
-    /** Re-queues a retryable delivery at its confirmed offset. */
+    /** Re-queues one retryable delivery at its confirmed offset, on its own recipient only. */
     override suspend fun retry(transferId: TransferId): LanTransferCommandResult =
-        synchronized(lifecycleLock) { engine }?.retry(transferId)
+        engineFor(transferId)?.retry(transferId)
             ?: LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
 
     /** Withdraws the visible pairing prompt without answering it; the exchange sees expiry. */
@@ -335,70 +435,131 @@ public class LanTransferCoordinator @Inject constructor(
     }
 
     /**
-     * Stages picked documents app-privately and enqueues each that stages cleanly.
+     * Stages picked documents app-privately and offers each to every connected recipient.
      *
      * A picked document arrives with a temporary grant, not a durable one, so the bytes are
-     * copied into app-private storage first and the engine reads from the copy: a grant the
-     * system revokes at screen-off must never be able to fail a transfer that is already
-     * running. Returns how many files were enqueued.
+     * copied into app-private storage first and engines read from the copy: a grant the system
+     * revokes at screen-off must never be able to fail a transfer that is already running.
+     * Returns how many deliveries were enqueued (files x connected recipients); with no paired
+     * recipient it is zero and screens say so rather than pretending a file was sent.
      */
     override suspend fun enqueuePickedUris(uris: List<Uri>): Int {
-        if (synchronized(lifecycleLock) { engine } == null) return 0
+        val targets = synchronized(lifecycleLock) { connectedSessionsLocked() }
+        if (targets.isEmpty()) return 0
         var enqueued = 0
         for (uri in uris) {
             val staged = withContext(Dispatchers.IO) { stagePicked(uri) } ?: continue
-            val result = enqueue(
-                source = staged.source,
-                displayName = staged.displayName,
-                relativePath = staged.relativePath,
-                mimeType = staged.mimeType,
-            )
-            if (result == LanTransferCommandResult.Done) enqueued++
+            val leg = fingerprintLeg(staged.source, staged.displayName, staged.relativePath, staged.mimeType)
+                ?: continue
+            val batchId = BatchId(UUID.randomUUID().toString())
+            val fileId = FileId(UUID.randomUUID().toString())
+            for (target in targets) {
+                val handle = freshHandleFor(staged, first = enqueued == 0 && target === targets.first()) ?: continue
+                val result = enqueueLeg(
+                    session = target,
+                    source = handle,
+                    leg = leg,
+                    transferId = TransferId(UUID.randomUUID().toString()),
+                    batchId = batchId,
+                    fileId = fileId,
+                )
+                if (result == LanTransferCommandResult.Done) enqueued++
+            }
         }
         return enqueued
     }
 
-    private data class StagedPick(
-        val source: TransferSource,
-        val displayName: String,
-        val relativePath: RelativeTransferPath,
-        val mimeType: String,
-    )
-
-    private fun stagePicked(uri: Uri): StagedPick? {
-        val resolver = context.contentResolver
-        val displayName = queryDisplayName(uri) ?: return null
-        val safeName = displayName.substringAfterLast('/').substringAfterLast('\\')
-            .takeIf { it.isNotBlank() } ?: return null
-        val batchDir = File(File(context.filesDir, PICKED_DIR), UUID.randomUUID().toString())
-        if (!batchDir.mkdirs()) return null
-        val target = File(batchDir, safeName)
-        val copied = runCatching {
-            resolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } ?: return null
-        }.isSuccess
-        if (!copied) {
-            target.delete()
-            return null
+    /**
+     * Broadcasts picked documents to the named recipients, pairing any that are not paired yet.
+     *
+     * Pairing is sequential and human: each recipient's entered-code exchange completes (or
+     * fails) before the next begins, and a failure skips only that recipient. Legs then go to
+     * every activated recipient with deterministic ids derived from [batchId], so a later
+     * re-send of the same batch after process death adopts each leg's persisted row.
+     */
+    override suspend fun enqueueBroadcast(
+        uris: List<Uri>,
+        peerInstanceIds: List<String>,
+        batchId: String,
+    ): BroadcastEnqueueReport {
+        val requested = peerInstanceIds.distinct()
+        val activated = mutableListOf<LiveSession>()
+        for (peerInstanceId in requested) {
+            val session = ensureRecipientConnected(peerInstanceId) ?: continue
+            activated += session
         }
-        val relativePath = runCatching { RelativeTransferPath(safeName) }.getOrNull() ?: return null
-        val source = FileBackedTransferSources(File(context.filesDir, PICKED_DIR), PICKED_NAMESPACE)
-            .create(RelativeTransferPath("${batchDir.name}/$safeName"))
-            ?: return null
-        return StagedPick(
-            source = source,
-            displayName = safeName,
-            relativePath = relativePath,
-            mimeType = resolver.getType(uri).orEmpty(),
+        if (activated.isEmpty()) {
+            return BroadcastEnqueueReport(deliveriesEnqueued = 0, recipientsReached = 0, recipientsRequested = requested.size)
+        }
+        var deliveries = 0
+        for (uri in uris) {
+            val staged = withContext(Dispatchers.IO) { stagePicked(uri) } ?: continue
+            val leg = fingerprintLeg(staged.source, staged.displayName, staged.relativePath, staged.mimeType)
+                ?: continue
+            val fileId = FileId(
+                UUID.nameUUIDFromBytes("morse:m9file:$batchId:${staged.relativePath.value}".toByteArray())
+                    .toString(),
+            )
+            var firstHandle = true
+            for (target in activated) {
+                val handle = freshHandleFor(staged, first = firstHandle) ?: continue
+                firstHandle = false
+                val transferId = TransferId(
+                    UUID.nameUUIDFromBytes(
+                        "morse:m9leg:$batchId:${fileId.value}:${target.recipientId.value}".toByteArray(),
+                    ).toString(),
+                )
+                val result = enqueueLeg(
+                    session = target,
+                    source = handle,
+                    leg = leg,
+                    transferId = transferId,
+                    batchId = BatchId(batchId),
+                    fileId = fileId,
+                )
+                if (result == LanTransferCommandResult.Done) deliveries++
+            }
+        }
+        return BroadcastEnqueueReport(
+            deliveriesEnqueued = deliveries,
+            recipientsReached = activated.size,
+            recipientsRequested = requested.size,
         )
     }
 
-    private fun queryDisplayName(uri: Uri): String? = runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
+    /**
+     * Makes sure one recipient ends connected, pairing it if needed.
+     *
+     * Returns the live session, or null when the peer has vanished from discovery, the pairing
+     * failed or timed out, or the recipient cap refused it. Pairing waits are bounded so a
+     * broadcast action cannot hang forever on an unanswered prompt: the exchange itself also
+     * expires its prompts.
+     */
+    private suspend fun ensureRecipientConnected(peerInstanceId: String): LiveSession? {
+        val recipientId = RecipientId(peerInstanceId)
+        val peer = mutablePeers.value.firstOrNull { it.peerInstanceId.value == peerInstanceId } ?: return null
+        val latch = synchronized(lifecycleLock) {
+            val current = sessions[recipientId]
+            if (current != null && current.state == RecipientSessionState.CONNECTED && current.engine?.isOpen() == true) {
+                return current
+            }
+            if (current == null || current.state == RecipientSessionState.FAILED) {
+                // No usable attempt in flight: start one, then await the latch it registers.
+                // (connectSelected runs outside the lock below; the latch is read back after.)
+                null
+            } else {
+                current.activationLatch ?: CompletableDeferred<Boolean>().also { current.activationLatch = it }
+            }
+        } ?: run {
+            connectSelected(peer)
+            synchronized(lifecycleLock) { sessions[recipientId]?.activationLatch }
+                ?: return null
         }
-    }.getOrNull()
+        val activated = withTimeoutOrNull(PAIRING_AWAIT_MILLIS) { latch.await() } ?: false
+        if (!activated) return null
+        val live = synchronized(lifecycleLock) { sessions[recipientId] } ?: return null
+        return live.takeIf { it.state == RecipientSessionState.CONNECTED && it.engine?.isOpen() == true }
+    }
 
     /** Pauses every delivery that is not already terminal. Returns how many were addressed. */
     override suspend fun pauseAll(): Int {
@@ -420,9 +581,9 @@ public class LanTransferCoordinator @Inject constructor(
         return addressed
     }
 
-    /** True while an engine session is attached and its worker is alive. */
+    /** True while any recipient's engine session is attached and its worker is alive. */
     override fun engineOpen(): Boolean =
-        synchronized(lifecycleLock) { engine }?.isOpen() ?: false
+        synchronized(lifecycleLock) { sessions.values.any { it.engine?.isOpen() == true } }
 
     /**
      * Starts the foreground transfer service if it is not running.
@@ -441,26 +602,300 @@ public class LanTransferCoordinator @Inject constructor(
         runCatching { context.stopService(Intent(context, TransferService::class.java)) }
     }
 
-    /** Ends the paired session: engine first, then the pairing operation and control session. */
-    override fun disconnect() {
-        val (engineToClose, operationToCancel, sessionToClose) = synchronized(lifecycleLock) {
-            val triple = Triple(engine, operation, session)
-            engine = null
-            operation = null
-            session = null
-            triple
+    /** Ends one recipient's session only; every other recipient keeps running untouched. */
+    override fun disconnectRecipient(recipientId: RecipientId) {
+        val (engineToClose, operationToCancel, sessionToClose, latch) = synchronized(lifecycleLock) {
+            val removed = sessions.remove(recipientId)
+            if (removed != null) {
+                transferOwners.entries.removeAll { it.value == recipientId }
+                if (primaryRecipientId == recipientId) {
+                    primaryRecipientId = sessions.keys.firstOrNull()
+                }
+            }
+            latchOf(removed)
         }
-        runCatching { engineToClose?.close() }
-        runCatching { operationToCancel?.cancel() }
-        runCatching { sessionToClose?.close() }
-        stopService()
-        promptState.dismiss()
-        if (lease == null) {
-            mutableConnection.value = ConnectionState.Idle
-        } else {
-            mutableConnection.value = ConnectionState.Discovering
+        closeResources(engineToClose, operationToCancel, sessionToClose)
+        latch?.complete(false)
+        synchronized(lifecycleLock) {
+            publishRecipientsLocked()
+            refreshConnectionLocked()
+            if (sessions.isEmpty()) {
+                promptState.dismiss()
+            }
+        }
+        if (synchronized(lifecycleLock) { sessions.isEmpty() }) {
+            stopService()
         }
     }
+
+    /** Ends every paired session: engines first, then pairing operations and control sessions. */
+    override fun disconnect() {
+        val removed = synchronized(lifecycleLock) {
+            val all = sessions.values.toList()
+            sessions.clear()
+            transferOwners.clear()
+            primaryRecipientId = null
+            all
+        }
+        for (live in removed) {
+            closeResources(live.engine, live.operation, live.pairable)
+            live.activationLatch?.complete(false)
+        }
+        stopService()
+        promptState.dismiss()
+        synchronized(lifecycleLock) {
+            lastFailureCode = null
+            publishRecipientsLocked()
+            refreshConnectionLocked()
+        }
+    }
+
+    // --- per-recipient plumbing -----------------------------------------------------------
+
+    private data class FingerprintLeg(
+        val displayName: String,
+        val relativePath: RelativeTransferPath,
+        val mimeType: String,
+        val totalBytes: Long,
+        val lastModifiedEpochMillis: Long?,
+        val expectedSha256: Sha256Digest,
+        val fingerprint: app.morsecode.core.storage.transfer.SourceFingerprint,
+    )
+
+    /**
+     * Fingerprints and hashes one staged source once. The results are facts about the staged
+     * file's content, so every recipient leg reuses them; each leg's engine still revalidates
+     * the fingerprint against its own freshly opened handle on every open and resume seek.
+     */
+    private suspend fun fingerprintLeg(
+        source: TransferSource,
+        displayName: String,
+        relativePath: RelativeTransferPath,
+        mimeType: String,
+    ): FingerprintLeg? {
+        val fingerprint = withContext(Dispatchers.IO) { source.fingerprint() }
+        val captured = (fingerprint as? SourceFingerprintResult.Available)?.fingerprint ?: return null
+        val totalBytes = captured.sizeBytes ?: return null
+        val digest = withContext(Dispatchers.IO) { lanSha256OfSource(source) } ?: return null
+        return FingerprintLeg(
+            displayName = displayName,
+            relativePath = relativePath,
+            mimeType = mimeType,
+            totalBytes = totalBytes,
+            lastModifiedEpochMillis = captured.lastModifiedEpochMillis,
+            expectedSha256 = digest,
+            fingerprint = captured,
+        )
+    }
+
+    private fun refusedSourceChanged(): LanTransferCommandResult =
+        LanTransferCommandResult.Refused(LanTransferRefusal.SOURCE_CHANGED)
+
+    private suspend fun enqueueLeg(
+        session: LiveSession,
+        source: TransferSource,
+        leg: FingerprintLeg,
+        transferId: TransferId,
+        batchId: BatchId,
+        fileId: FileId,
+    ): LanTransferCommandResult {
+        val engine = synchronized(lifecycleLock) { session.engine }
+            ?: return LanTransferCommandResult.Refused(LanTransferRefusal.SESSION_CLOSED)
+        val spec = LanOutboundSpec(
+            transferId = transferId,
+            batchId = batchId,
+            fileId = fileId,
+            displayName = leg.displayName,
+            relativePath = leg.relativePath,
+            mimeType = leg.mimeType,
+            lastModifiedEpochMillis = leg.lastModifiedEpochMillis,
+            totalBytes = leg.totalBytes,
+            expectedSha256 = leg.expectedSha256,
+            source = source,
+            storedFingerprint = leg.fingerprint,
+            recipientId = session.recipientId,
+        )
+        val result = engine.enqueueOutbound(spec)
+        if (result == LanTransferCommandResult.Done) {
+            synchronized(lifecycleLock) { transferOwners[transferId] = session.recipientId }
+        }
+        return result
+    }
+
+    /** The engine session that owns [transferId]: its recipient's, found by ownership or by scan. */
+    private fun engineFor(transferId: TransferId): LanTransferSession? {
+        synchronized(lifecycleLock) {
+            val owner = transferOwners[transferId]
+            val engine = owner?.let { sessions[it]?.engine }
+            if (engine != null) return engine
+        }
+        // Adoption or inbound deliveries may not be in the owner map yet: ask each engine
+        // whose snapshot it holds. At most four recipients, so the scan is trivially bounded.
+        return synchronized(lifecycleLock) { sessions.values.mapNotNull { it.engine } }
+            .firstOrNull { it.snapshot(transferId) != null }
+    }
+
+    private fun primaryConnectedLocked(): LiveSession? {
+        primaryRecipientId?.let { id ->
+            sessions[id]?.takeIf { it.state == RecipientSessionState.CONNECTED && it.engine?.isOpen() == true }?.let { return it }
+        }
+        return sessions.values.firstOrNull {
+            it.state == RecipientSessionState.CONNECTED && it.engine?.isOpen() == true
+        }
+    }
+
+    private fun connectedSessionsLocked(): List<LiveSession> =
+        sessions.values.filter { it.state == RecipientSessionState.CONNECTED && it.engine?.isOpen() == true }
+
+    private fun failRecipient(recipientId: RecipientId, code: String) {
+        val (engineToClose, operationToCancel, sessionToClose, latch) = synchronized(lifecycleLock) {
+            val live = sessions[recipientId]
+            val captured = latchOf(live)
+            live?.state = RecipientSessionState.FAILED
+            live?.engine = null
+            live?.operation = null
+            lastFailureCode = code
+            if (primaryRecipientId == recipientId) primaryRecipientId = null
+            publishRecipientsLocked()
+            refreshConnectionLocked()
+            captured
+        }
+        // The FAILED entry stays listed so the UI can name the refusing phone; its resources
+        // are closed either way, and a fresh attempt replaces the entry.
+        closeResources(engineToClose, operationToCancel, sessionToClose)
+        latch?.complete(false)
+    }
+
+    private fun latchOf(live: LiveSession?): Quad {
+        return Quad(live?.engine, live?.operation, live?.pairable, live?.activationLatch)
+    }
+
+    private data class Quad(
+        val engine: LanTransferSession?,
+        val operation: SecureSessionOperation?,
+        val pairable: PairableControlSession?,
+        val latch: CompletableDeferred<Boolean>?,
+    )
+
+    private fun closeResources(
+        engine: LanTransferSession?,
+        operation: SecureSessionOperation?,
+        sessionToClose: PairableControlSession?,
+    ) {
+        runCatching { engine?.close() }
+        runCatching { operation?.cancel() }
+        runCatching { sessionToClose?.close() }
+    }
+
+    /** Closes a session's resources while the caller holds the lock; used for same-recipient replacement. */
+    private fun closeSessionLocked(live: LiveSession?, completeLatch: Boolean = true) {
+        if (live == null) return
+        val engine = live.engine
+        val operation = live.operation
+        val pairable = live.pairable
+        live.engine = null
+        live.operation = null
+        live.pairable = null
+        if (completeLatch) live.activationLatch?.complete(false)
+        runCatching { engine?.close() }
+        runCatching { operation?.cancel() }
+        runCatching { pairable?.close() }
+    }
+
+    private fun publishRecipientsLocked() {
+        mutableRecipients.value = sessions.values.map { live ->
+            RecipientInfo(
+                recipientId = live.recipientId,
+                peerName = live.peerName,
+                state = live.state,
+            )
+        }
+    }
+
+    /**
+     * Derives the headline connection state from the recipients.
+     *
+     * A live paired recipient wins (Connected, naming the primary); otherwise the most recent
+     * pairing/connecting activity; otherwise the last failure; otherwise discovery or idle.
+     * One recipient failing never repaints another's live session as failed.
+     */
+    private fun refreshConnectionLocked() {
+        val live = sessions.values
+        val primary = primaryConnectedLocked()
+        mutableConnection.value = when {
+            primary != null -> ConnectionState.Connected(primary.peerName)
+            live.any { it.state == RecipientSessionState.PAIRING } ->
+                ConnectionState.Pairing(live.last { it.state == RecipientSessionState.PAIRING }.peerName)
+            live.any { it.state == RecipientSessionState.CONNECTING } ->
+                ConnectionState.Connecting(live.last { it.state == RecipientSessionState.CONNECTING }.peerName)
+            lastFailureCode != null -> ConnectionState.Failed(lastFailureCode.orEmpty())
+            lease != null -> ConnectionState.Discovering
+            else -> ConnectionState.Idle
+        }
+    }
+
+    // --- picked-document staging ----------------------------------------------------------
+
+    private data class StagedPick(
+        val source: TransferSource,
+        val displayName: String,
+        val relativePath: RelativeTransferPath,
+        val mimeType: String,
+        /** Path of the staged file inside the picked-sources root, for fresh per-leg handles. */
+        val stagedPath: RelativeTransferPath,
+    )
+
+    private fun stagePicked(uri: Uri): StagedPick? {
+        val resolver = context.contentResolver
+        val displayName = queryDisplayName(uri) ?: return null
+        val safeName = displayName.substringAfterLast('/').substringAfterLast('\\')
+            .takeIf { it.isNotBlank() } ?: return null
+        val batchDir = File(File(context.filesDir, PICKED_DIR), UUID.randomUUID().toString())
+        if (!batchDir.mkdirs()) return null
+        val target = File(batchDir, safeName)
+        val copied = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+        }.isSuccess
+        if (!copied) {
+            target.delete()
+            return null
+        }
+        val relativePath = runCatching { RelativeTransferPath(safeName) }.getOrNull() ?: return null
+        val stagedPath = RelativeTransferPath("${batchDir.name}/$safeName")
+        val source = FileBackedTransferSources(File(context.filesDir, PICKED_DIR), PICKED_NAMESPACE)
+            .create(stagedPath)
+            ?: return null
+        return StagedPick(
+            source = source,
+            displayName = safeName,
+            relativePath = relativePath,
+            mimeType = resolver.getType(uri).orEmpty(),
+            stagedPath = stagedPath,
+        )
+    }
+
+    /**
+     * A fresh source handle for one more leg over the same staged file.
+     *
+     * Each engine opens its own handle per delivery (independent repeated reads): no handle is
+     * ever shared between recipient engines, so a slow recipient's reader can never disturb a
+     * fast one's offsets. The first leg reuses the staging handle.
+     */
+    private fun freshHandleFor(staged: StagedPick, first: Boolean): TransferSource? {
+        if (first) return staged.source
+        val fresh = FileBackedTransferSources(File(context.filesDir, PICKED_DIR), PICKED_NAMESPACE)
+            .create(staged.stagedPath)
+            ?: return null
+        return fresh
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
 
     private fun appVersion(): String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -478,5 +913,16 @@ public class LanTransferCoordinator @Inject constructor(
         const val UNKNOWN_VERSION: String = "unknown"
         const val FAILURE_UNSUPPORTED_SESSION: String = "unsupported_session"
         const val FAILURE_TRANSFER_UNAVAILABLE: String = "transfer_unavailable"
+        const val FAILURE_RECIPIENT_LIMIT: String = "recipient_limit_reached"
+
+        /**
+         * At most this many recipients may be engaged at once: the transport's own
+         * control-session permit bound (MAX_CONTROL_SESSIONS in the LAN provider). The
+         * coordinator never admits more pairings than the transport can establish.
+         */
+        const val MAX_RECIPIENT_SESSIONS: Int = 4
+
+        /** Bounded wait for one recipient's pairing during a broadcast enqueue. */
+        const val PAIRING_AWAIT_MILLIS: Long = 300_000L
     }
 }

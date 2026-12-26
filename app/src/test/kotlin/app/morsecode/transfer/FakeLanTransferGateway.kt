@@ -8,6 +8,7 @@ import app.morsecode.core.transfer.identity.BatchId
 import app.morsecode.core.transfer.identity.ChunkSize
 import app.morsecode.core.transfer.identity.FileId
 import app.morsecode.core.transfer.identity.ProtocolVersion
+import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import app.morsecode.core.transfer.identity.SessionId
 import app.morsecode.core.transfer.identity.TransferId
@@ -55,6 +56,9 @@ public class FakeLanTransferGateway(
     private val _connection = MutableStateFlow(initialConnection)
     override val connection: StateFlow<LanTransferCoordinator.ConnectionState> = _connection
 
+    private val _recipients = MutableStateFlow<List<RecipientInfo>>(emptyList())
+    override val recipients: StateFlow<List<RecipientInfo>> = _recipients
+
     override val store: TransferSnapshotStore = ThrowingStore
 
     public val discoveredPeers: MutableList<DiscoveredPeer> = mutableListOf()
@@ -77,6 +81,12 @@ public class FakeLanTransferGateway(
         private set
     public var disconnects: Int = 0
         private set
+    /** Broadcast requests replayed by [enqueueBroadcast], in order. */
+    public val broadcastRequests: MutableList<Triple<List<Uri>, List<String>, String>> = mutableListOf()
+    /** What the next [enqueueBroadcast] reports regardless of the picks. */
+    public var broadcastReport: BroadcastEnqueueReport? = null
+    /** Recipients ended individually through [disconnectRecipient], in order. */
+    public val disconnectedRecipients: MutableList<RecipientId> = mutableListOf()
     public var serviceRequests: Int = 0
         private set
 
@@ -229,6 +239,32 @@ public class FakeLanTransferGateway(
 
     override fun ensureServiceRunning() {
         serviceRequests += 1
+    }
+
+    /** Seeds the recipient list a test wants the coordinator to report. */
+    public fun seedRecipients(recipients: List<RecipientInfo>) {
+        _recipients.value = recipients
+    }
+
+    override suspend fun enqueueBroadcast(
+        uris: List<Uri>,
+        peerInstanceIds: List<String>,
+        batchId: String,
+    ): BroadcastEnqueueReport {
+        broadcastRequests += Triple(uris, peerInstanceIds, batchId)
+        broadcastReport?.let { return it }
+        pickedUriLists += uris
+        val reached = peerInstanceIds.distinct().size
+        return BroadcastEnqueueReport(
+            deliveriesEnqueued = uris.size * reached.coerceAtLeast(1),
+            recipientsReached = reached,
+            recipientsRequested = peerInstanceIds.distinct().size,
+        )
+    }
+
+    override fun disconnectRecipient(recipientId: RecipientId) {
+        disconnectedRecipients += recipientId
+        _recipients.value = _recipients.value.filterNot { it.recipientId == recipientId }
     }
 
     override fun disconnect() {

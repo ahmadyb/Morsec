@@ -16,6 +16,7 @@ import app.morsecode.core.storage.transfer.TypedSourceReader
 import app.morsecode.core.transfer.identity.BatchId
 import app.morsecode.core.transfer.identity.ChunkSize
 import app.morsecode.core.transfer.identity.FileId
+import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.ProtocolVersion
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import app.morsecode.core.transfer.identity.SessionId
@@ -117,6 +118,14 @@ public class LanOutboundSpec(
     public val expectedSha256: Sha256Digest,
     public val source: TransferSource,
     public val storedFingerprint: SourceFingerprint,
+    /**
+     * The broadcast recipient this leg belongs to, when it is one leg of a 1-to-N batch.
+     * Stamped into the snapshot at enqueue so Room persists the isolation: a restored leg
+     * keeps its recipient grouping without any key or authority being restored. Null for a
+     * plain one-to-one send. The engine trusts this value only as a label -- authorization
+     * still comes exclusively from this session's own payload authority.
+     */
+    public val recipientId: RecipientId? = null,
 ) {
     override fun toString(): String = "LanOutboundSpec([redacted])"
 }
@@ -714,7 +723,7 @@ public class LanTransferSession internal constructor(
                 )
             } else {
                 TransferCommand.Enqueue(
-                    logicalSessionId, spec.transferId, null,
+                    logicalSessionId, spec.transferId, spec.recipientId,
                     spec.batchId, SessionDirection.OUTBOUND, candidate,
                 )
             },

@@ -7,8 +7,56 @@ import app.morsecode.core.transfer.persistence.TransferSnapshotStore
 import app.morsecode.core.transfer.session.DiscoveredPeer
 import app.morsecode.transport.lan.payload.LanTransferCommandResult
 import app.morsecode.core.storage.transfer.TransferSource
+import app.morsecode.core.transfer.identity.RecipientId
 import app.morsecode.core.transfer.identity.RelativeTransferPath
 import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Where one recipient's session stands, independently of every other recipient.
+ *
+ * A broadcast leg's truth lives here and in that recipient's snapshots: this enum never
+ * collapses several recipients into one session state, because a failure to pair with the
+ * second phone must not repaint the first phone's live session as broken.
+ */
+public enum class RecipientSessionState(public val id: String) {
+    /** A control connection to this recipient is being established. */
+    CONNECTING("connecting"),
+
+    /** Entered-code pairing with this recipient is waiting on the human. */
+    PAIRING("pairing"),
+
+    /** Paired and surrendered: this recipient's own engine owns its wire. */
+    CONNECTED("connected"),
+
+    /** The last attempt for this recipient failed; others are unaffected. */
+    FAILED("failed"),
+    ;
+
+    public companion object {
+        public fun fromId(id: String?): RecipientSessionState =
+            entries.firstOrNull { it.id == id } ?: FAILED
+    }
+}
+
+/** One recipient the coordinator is engaged with: identity, name and independent state. */
+public data class RecipientInfo(
+    public val recipientId: RecipientId,
+    public val peerName: String,
+    public val state: RecipientSessionState,
+)
+
+/**
+ * What a broadcast enqueue actually did, counted honestly.
+ *
+ * [deliveriesEnqueued] counts legs (files x recipients reached); [recipientsReached] counts
+ * recipients whose session activated and accepted at least one leg. A recipient that could
+ * not be paired is counted nowhere -- the caller says so rather than pretending it was sent.
+ */
+public data class BroadcastEnqueueReport(
+    public val deliveriesEnqueued: Int,
+    public val recipientsReached: Int,
+    public val recipientsRequested: Int,
+)
 
 /**
  * Everything a screen is allowed to ask the live LAN transfer stack to do.
@@ -33,6 +81,15 @@ public interface LanTransferGateway {
 
     /** The session lifecycle state, for screens to render honestly. */
     public val connection: StateFlow<LanTransferCoordinator.ConnectionState>
+
+    /**
+     * Every recipient this coordinator is engaged with, each in its own independent state.
+     *
+     * Milestone 9: up to the transport's control-session permit bound. Paired recipients stay
+     * listed (CONNECTED) until disconnected; a failed pairing stays listed as FAILED so the
+     * UI can show which phone refused without disturbing the others.
+     */
+    public val recipients: StateFlow<List<RecipientInfo>>
 
     /** The durable snapshot store, for screens that seed from persisted rows. */
     public val store: TransferSnapshotStore
@@ -98,6 +155,32 @@ public interface LanTransferGateway {
     /** Makes sure the foreground transfer service is running (idempotent). */
     public fun ensureServiceRunning()
 
-    /** Ends the paired session: engine first, then the pairing operation and control session. */
+    /**
+     * Broadcasts picked documents to several recipients, pairing any that are not paired yet.
+     *
+     * Recipients are paired one at a time (each pairing is a human question answered through
+     * the prompts flow); a recipient that cannot be paired is skipped and reported in the
+     * returned counts, never silently counted as sent. Already-connected recipients are used
+     * immediately. Every leg gets its own transfer id, engine session, payload authority and
+     * recipient stamp; the same staged file feeds each leg through an independent source
+     * handle. [batchId] is supplied by the caller so leg ids are deterministic: after process
+     * death, re-pairing and re-sending the same batch adopts each leg's persisted row and
+     * resumes from its confirmed offset instead of restarting bytes.
+     */
+    public suspend fun enqueueBroadcast(
+        uris: List<Uri>,
+        peerInstanceIds: List<String>,
+        batchId: String,
+    ): BroadcastEnqueueReport
+
+    /**
+     * Ends one recipient's session only: its engine, pairing operation and control session.
+     *
+     * Other recipients' sessions, deliveries and confirmed offsets are untouched. Ending the
+     * last live recipient stops the foreground service.
+     */
+    public fun disconnectRecipient(recipientId: RecipientId)
+
+    /** Ends every paired session: engines first, then pairing operations and control sessions. */
     public fun disconnect()
 }
