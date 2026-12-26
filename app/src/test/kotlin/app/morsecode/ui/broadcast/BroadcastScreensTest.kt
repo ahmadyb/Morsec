@@ -484,7 +484,7 @@ class BroadcastScreensTest {
     }
 
     @Test
-    fun `a phone that has everything can open its own completion, and its folder is gated`() {
+    fun `a phone that has everything can open its own completion, and its folder opens`() {
         showReceiver(BroadcastFixtures.pixel.peerId)
 
         scrollTo("✓ Batch complete")
@@ -496,13 +496,12 @@ class BroadcastScreensTest {
         settle()
         assertEquals(listOf(BroadcastFixtures.pixel.peerId), completionsOpened)
 
-        // Opening the destination is milestone 5's work, so it explains itself instead of
-        // pretending to open a folder that no transfer has written to yet.
+        // Broadcast is live now, so the destination the batch was verified into opens
+        // instead of explaining itself behind the milestone gate.
         scrollTo("Open folder")
         composeTestRule.onNodeWithText("Open folder").performClick()
         settle()
-        composeTestRule.onNodeWithText(string(R.string.gated_title)).assertIsDisplayed()
-        assertEquals("no folder was opened", 0, folderClicks)
+        assertEquals("the folder was opened", 1, folderClicks)
     }
 
     // ---------------------------------------------------------------- the completions

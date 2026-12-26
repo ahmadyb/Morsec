@@ -37,9 +37,9 @@ const PIN = {
   // Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) and the
   // production transfer engine that now calls it. All production source/build
   // files remain fingerprinted; the pin is reviewed at each checkpoint.
-  production: '49cb432865cb2d4e390ddd2670f8bf0ac6b3e6f14452f294817506902ee80ed2',
+  production: '42c650cc4624cc1fe213a9c45dec7424a091f750641ff3f60191bda8c3321c08',
   gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
-  readiness: '26dce7bff31d3b28f9c8e321744818ebb55893786448adc9f761e3a854593a23',
+  readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
 };
@@ -113,7 +113,7 @@ function closedGateAndSchemas(files) {
   const schemas = [...files.keys()].filter(path => path.startsWith('core-data/schemas/app.morsecode.core.data.db.MorseDatabase/')).sort();
   const gate = text(files, P.gate);
   return sha(files.get(P.gate) ?? '') === PIN.gate && sha(files.get(P.readiness) ?? '') === PIN.readiness &&
-    text(files, P.readiness).includes('CURRENT_MILESTONE: Int = 8') &&
+    text(files, P.readiness).includes('CURRENT_MILESTONE: Int = 9') &&
     gate.includes('authority.attemptId != session.attemptId') &&
     gate.includes('authority.isLive(nowElapsedMillis)') &&
     (gate.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1 &&
@@ -188,7 +188,7 @@ function selfTest(files) {
     ['runtime references a real LAN multiplexer', unchangedAndInert, () => mutate(files, P.runtime, 'package app.morsecode.core.transfer.runtime', 'package app.morsecode.core.transfer.runtime\nimport app.morsecode.transport.lan.security.LanMultiplexedRecordChannel')],
     ['production source set imports androidTest', unchangedAndInert, () => mutate(files, 'core-storage/build.gradle.kts', 'android {', 'android { sourceSets.getByName("main").java.srcDir("src/androidTest/kotlin")')],
     ['production constructs runtime', unchangedAndInert, () => add(files, 'app/src/main/kotlin/Injected.kt', 'fun x() = SingleFileRuntime()')],
-    ['readiness changed', closedGateAndSchemas, () => mutate(files, P.readiness, 'CURRENT_MILESTONE: Int = 8', 'CURRENT_MILESTONE: Int = 2')],
+    ['readiness changed', closedGateAndSchemas, () => mutate(files, P.readiness, 'CURRENT_MILESTONE: Int = 9', 'CURRENT_MILESTONE: Int = 2')],
     ['payload gate bypassed', closedGateAndSchemas, () => mutate(files, P.gate, 'authority.attemptId != session.attemptId', 'true')],
     ['Room v1 changed', closedGateAndSchemas, () => mutate(files, P.schema1, '"version": 1', '"version": 9')],
     ['Room v2 changed', closedGateAndSchemas, () => mutate(files, P.schema2, '"version": 2', '"version": 9')],

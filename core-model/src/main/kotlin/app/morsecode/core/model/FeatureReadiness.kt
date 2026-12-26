@@ -74,7 +74,7 @@ public enum class FeatureArea(
  * tools/verify asserts that it has reached the final milestone before release.
  */
 public object FeatureReadiness {
-    public const val CURRENT_MILESTONE: Int = 8
+    public const val CURRENT_MILESTONE: Int = 9
     public const val FINAL_MILESTONE: Int = 13
 
     public fun isAvailable(area: FeatureArea): Boolean = area.deliveredInMilestone <= CURRENT_MILESTONE

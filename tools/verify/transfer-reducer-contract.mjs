@@ -43,12 +43,12 @@ const runtimeSources = new Set([paths.runtime, paths.runtimePorts]);
 const pinned = {
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
-  readiness: '26dce7bff31d3b28f9c8e321744818ebb55893786448adc9f761e3a854593a23',
+  readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
   gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
-  production: '7432e9c111e8550631e469d41585290c4a87dc419bb800d7c57d84f0bb685b95',
+  production: '10c344203d10f4dc56f5f948aa77cab2d382452c8ca71a3f8a82a2563589176c',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([
@@ -424,7 +424,7 @@ function inertRuntimeProtocol(files) {
 function gates(files) {
   const readiness = text(files, paths.readiness), gate = text(files, paths.gate);
   return sha(files.get(paths.readiness) ?? '') === pinned.readiness && sha(files.get(paths.gate) ?? '') === pinned.gate &&
-    /CURRENT_MILESTONE:\s*Int\s*=\s*8\b/.test(readiness) && /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(readiness) &&
+    /CURRENT_MILESTONE:\s*Int\s*=\s*9\b/.test(readiness) && /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(readiness) &&
     gate.includes('authority.attemptId != session.attemptId') &&
     gate.includes('authority.isLive(nowElapsedMillis)') &&
     (gate.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1;
@@ -580,7 +580,7 @@ function runSelfTests() {
     ['production transport wiring', inertProduction, () => mutate(source, 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/LanPeerDiscoveryProvider.kt', 'package app.morsecode.transport.lan', 'package app.morsecode.transport.lan\nimport app.morsecode.core.transfer.reducer.TransferReducer')],
     ['new reducer caller in editable production source', inertProduction, () => mutate(source, paths.effects, 'public sealed interface TransferEffect {', 'fun start() = TransferReducer.enqueue(x)\npublic sealed interface TransferEffect {')],
     ['changed destination adapter logic', inertProduction, () => mutate(source, 'core-storage/src/main/kotlin/app/morsecode/core/storage/transfer/DestinationSession.kt', 'private var confirmed: Long = initialConfirmedBytes', 'private var confirmed: Long = 0L')],
-    ['milestone gate opened', gates, () => mutate(source, paths.readiness, 'CURRENT_MILESTONE: Int = 8', 'CURRENT_MILESTONE: Int = 2')],
+    ['milestone gate opened', gates, () => mutate(source, paths.readiness, 'CURRENT_MILESTONE: Int = 9', 'CURRENT_MILESTONE: Int = 2')],
     ['payload gate bypassed', gates, () => mutate(source, paths.gate, 'authority.attemptId != session.attemptId', 'true')],
     ['Room v1 changed', schemas, () => mutate(source, paths.schema1, '"version": 1', '"version": 9')],
     ['Room v2 changed', schemas, () => mutate(source, paths.schema2, '"version": 2', '"version": 9')],
