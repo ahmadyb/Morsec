@@ -328,17 +328,32 @@ class LanBroadcastIsolationApi23Test {
         // Room stores are handed to fresh engines. Nothing secret is restored — the new leg
         // re-authenticates from scratch and adopts the persisted rows.
         first.closeEngines()
-        // Process death has no teardown grace period in production (the old writer is
-        // simply gone), but close() here only requests a stop: the old engines fold
-        // their interrupted legs back to retryable at their confirmed frontiers on
-        // their worker threads. Wait for both folds to be durable before re-pairing,
-        // or the fresh engines would adopt rows the dying ones are still rewriting.
-        awaitState("both legs folded to retryable at their durable frontiers") {
+        // close() only requests a stop, and teardown cannot persist its fold (the
+        // snapshot port refuses writes once the lease is dead), so the rows below
+        // stay in their mid-stream states at their durable frontiers: exactly what
+        // process death leaves behind. Wait until both rows stop changing (no dying
+        // writer can still commit), or the fresh engines could adopt a row the old
+        // ones are still rewriting and lose the CAS race.
+        var lastSenderVersion = -1L
+        var lastReceiverVersion = -1L
+        var stableSinceNanos = 0L
+        awaitState("both persisted rows stable at their durable frontiers") {
             val senderRow = (first.senderStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
             val receiverRow = (first.receiverStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
-            senderRow?.state == TransferState.FAILED_RETRYABLE &&
-                receiverRow?.state == TransferState.FAILED_RETRYABLE &&
-                (receiverRow?.confirmedBytes ?: 0L) >= 65_536L
+            val now = System.nanoTime()
+            if (senderRow != null && receiverRow != null &&
+                senderRow.snapshotVersion == lastSenderVersion &&
+                receiverRow.snapshotVersion == lastReceiverVersion &&
+                receiverRow.confirmedBytes >= 65_536L
+            ) {
+                if (stableSinceNanos == 0L) stableSinceNanos = now
+                now - stableSinceNanos >= 500_000_000L
+            } else {
+                lastSenderVersion = senderRow?.snapshotVersion ?: -1L
+                lastReceiverVersion = receiverRow?.snapshotVersion ?: -1L
+                stableSinceNanos = 0L
+                false
+            }
         }
         // The receiver's durable frontier survived the death in Room (nothing is
         // cancelled or rewound).
@@ -357,7 +372,15 @@ class LanBroadcastIsolationApi23Test {
         )
         // The identical spec (same transfer id, descriptor and fingerprint) adopts the row.
         val resumedSpec = second.spec("api23-retry-a", "shared.bin", data, recipientId = "peer-a", rewriteFile = false)
-        runBlocking { assertEquals(LanTransferCommandResult.Done, second.sender.enqueueOutbound(resumedSpec)) }
+        val enqueueResult = runBlocking { second.sender.enqueueOutbound(resumedSpec) }
+        val senderRowAfter = (second.senderStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
+        val receiverRowAfter = (second.receiverStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
+        assertEquals(
+            "re-enqueue after re-pairing refused; senderRow=$senderRowAfter receiverRow=$receiverRowAfter " +
+                "senderSnapshot=${second.sender.snapshot(spec.transferId)}",
+            LanTransferCommandResult.Done,
+            enqueueResult,
+        )
         // Adoption folds each interrupted row back through disconnect and retry, then
         // re-negotiates at the receiver's confirmed offset on its own: no user action
         // beyond re-offering the identical delivery is needed for the leg to continue
