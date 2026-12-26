@@ -78,6 +78,7 @@ API23_FLOORS = {
     ("transport-lan", "app.morsecode.transport.lan.security.jpake.ModpJpakeSessionApi23Test"): 12,
     ("transport-lan", "app.morsecode.transport.lan.security.pairing.PakeSessionApi23Test"): 1,
     ("app", "app.morsecode.transfer.TransferServiceApi23Test"): 4,
+    ("transport-lan", "app.morsecode.transport.lan.security.LanBroadcastIsolationApi23Test"): 7,
 }
 
 ANNOTATION = re.compile(r"^[ \t]*@(?:org\.junit\.)?Test\b", re.MULTILINE)

@@ -373,11 +373,14 @@ class LanBroadcastIsolationApi23Test {
         // The identical spec (same transfer id, descriptor and fingerprint) adopts the row.
         val resumedSpec = second.spec("api23-retry-a", "shared.bin", data, recipientId = "peer-a", rewriteFile = false)
         val enqueueResult = runBlocking { second.sender.enqueueOutbound(resumedSpec) }
-        val senderRowAfter = (second.senderStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
-        val receiverRowAfter = (second.receiverStore.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value
+        fun durableState(store: app.morsecode.core.transfer.persistence.TransferSnapshotStore) =
+            (store.loadTransfer(spec.transferId) as? StoreReadResult.Found)?.value?.let {
+                "${it.state} v${it.snapshotVersion} confirmed=${it.confirmedBytes}/${it.totalBytes}"
+            } ?: "missing"
         assertEquals(
-            "re-enqueue after re-pairing refused; senderRow=$senderRowAfter receiverRow=$receiverRowAfter " +
-                "senderSnapshot=${second.sender.snapshot(spec.transferId)}",
+            "re-enqueue after re-pairing refused; senderRow=${durableState(second.senderStore)} " +
+                "receiverRow=${durableState(second.receiverStore)} " +
+                "senderSnapshot=${second.sender.snapshot(spec.transferId)?.state}",
             LanTransferCommandResult.Done,
             enqueueResult,
         )

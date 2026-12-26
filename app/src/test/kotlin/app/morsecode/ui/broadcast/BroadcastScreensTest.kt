@@ -191,7 +191,7 @@ class BroadcastScreensTest {
         composeTestRule.onNodeWithText("Connect & broadcast to (2)").performClick()
         settle()
 
-        assertEquals("the picker hands the batch to the sender as one token", listOf("p,r"), broadcastsTo)
+        assertEquals("the picker hands the batch to the sender as one token", listOf(listOf(BroadcastFixtures.pixel.peerId, BroadcastFixtures.ravi.peerId).sorted().joinToString(",")), broadcastsTo)
     }
 
     // ---------------------------------------------------------------- the sender
@@ -361,7 +361,7 @@ class BroadcastScreensTest {
         composeTestRule.onAllNodesWithText("Samsung A14").onFirst().performClick()
         settle()
 
-        assertEquals(listOf("s"), openedRecipients)
+        assertEquals(listOf(BroadcastFixtures.samsung.peerId), openedRecipients)
     }
 
     @Test
@@ -418,7 +418,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `the receiver says who it is receiving from, over the broadcast badge`() {
-        showReceiver("s")
+        showReceiver(BroadcastFixtures.samsung.peerId)
 
         composeTestRule.onNodeWithText("Broadcast · Phone · LAN").assertIsDisplayed()
         composeTestRule.onNodeWithText("FROM").assertIsDisplayed()
@@ -426,7 +426,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `the receiver draws that phone's files and that phone's positions`() {
-        showReceiver("s")
+        showReceiver(BroadcastFixtures.samsung.peerId)
 
         composeTestRule.onNodeWithText("3 files · 212 MB").assertIsDisplayed()
 
@@ -443,7 +443,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `a receiver's rows carry no per-file controls`() {
-        showReceiver("s")
+        showReceiver(BroadcastFixtures.samsung.peerId)
 
         composeTestRule.onAllNodesWithContentDescription("Pause", substring = true).assertCountEquals(0)
         composeTestRule.onAllNodesWithContentDescription("Cancel", substring = true).assertCountEquals(0)
@@ -452,7 +452,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `the receiver counts its own deliveries, not the batch's`() {
-        showReceiver("s")
+        showReceiver(BroadcastFixtures.samsung.peerId)
 
         composeTestRule.onNodeWithText("Receiving from This phone").assertIsDisplayed()
         scrollTo("1 paused · 1 failed")
@@ -462,7 +462,7 @@ class BroadcastScreensTest {
     @Test
     fun `a receiver keeps every row since the reference offers no way to dismiss one`() {
         val viewModel = BroadcastReceiverViewModel(
-            SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to "s")),
+            SavedStateHandle(mapOf(Routes.BROADCAST_RECIPIENT_ARG to BroadcastFixtures.samsung.peerId)),
             formatters,
             seededGateway(),
         )
@@ -484,7 +484,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `a phone that has everything can open its own completion, and its folder is gated`() {
-        showReceiver("p")
+        showReceiver(BroadcastFixtures.pixel.peerId)
 
         scrollTo("✓ Batch complete")
         composeTestRule.onNodeWithText("✓ Batch complete").assertIsDisplayed()
@@ -493,7 +493,7 @@ class BroadcastScreensTest {
         scrollTo("See completion")
         composeTestRule.onNodeWithText("See completion").performClick()
         settle()
-        assertEquals(listOf("p"), completionsOpened)
+        assertEquals(listOf(BroadcastFixtures.pixel.peerId), completionsOpened)
 
         // Opening the destination is milestone 5's work, so it explains itself instead of
         // pretending to open a folder that no transfer has written to yet.
@@ -570,7 +570,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `the receiver's completion lists what arrived, verified, and where it went`() {
-        showReceived("p")
+        showReceived(BroadcastFixtures.pixel.peerId)
 
         composeTestRule.onNodeWithText("Received").assertIsDisplayed()
         composeTestRule.onNodeWithText("holiday_2019.mp4").assertIsDisplayed()
@@ -585,7 +585,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `a completed row shows no transfer control anywhere on a completion screen`() {
-        showReceived("p")
+        showReceived(BroadcastFixtures.pixel.peerId)
 
         composeTestRule.onAllNodesWithText("PAUSED").assertCountEquals(0)
         composeTestRule.onAllNodesWithContentDescription("Pause", substring = true).assertCountEquals(0)
@@ -596,7 +596,7 @@ class BroadcastScreensTest {
 
     @Test
     fun `back leaves whichever broadcast screen is showing`() {
-        showReceiver("s")
+        showReceiver(BroadcastFixtures.samsung.peerId)
 
         composeTestRule.onNodeWithContentDescription(string(R.string.action_back)).performClick()
         settle()

@@ -111,7 +111,7 @@ internal class RoomTransferSnapshotStore(
                 }
             }
 
-            if (storedRow != null && storedSnapshot == current) {
+            if (storedRow != null && storedSnapshot != null && storedSnapshot.hasSameDurableContent(current)) {
                 return@withTransaction StoreResult.Ok
             }
             if (previous == null) {
@@ -126,7 +126,7 @@ internal class RoomTransferSnapshotStore(
                         TransferError.PersistenceConflict("snapshot_previous_missing"),
                     )
                 }
-                if (storedSnapshot != previous) {
+                if (storedSnapshot == null || !storedSnapshot.hasSameDurableContent(previous)) {
                     return@withTransaction StoreResult.Failed(
                         TransferError.PersistenceConflict("stale_snapshot_revision"),
                     )

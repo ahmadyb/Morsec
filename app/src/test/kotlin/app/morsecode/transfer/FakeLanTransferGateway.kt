@@ -345,6 +345,7 @@ public class FakeLanTransferGateway(
      * inventing validation exceptions the production path never throws.
      */
     private fun fixturePeerInstanceId(peerId: String): PeerInstanceId {
+        PeerInstanceId.orNull(peerId)?.let { return it }
         val hex = peerId.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         return PeerInstanceId(hex.padStart(32, '0').takeLast(32))
     }

@@ -48,7 +48,7 @@ const pinned = {
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
-  production: 'ffae22995b3b75767c429e4dfba9ef896548d974de70822c969c80bce6cc0531',
+  production: '7432e9c111e8550631e469d41585290c4a87dc419bb800d7c57d84f0bb685b95',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([
@@ -388,7 +388,7 @@ function inertRuntimeOrdering(files) {
   return count(code, /incoming\.copy\s*\(/g) === 1 && code.includes(frameCopy) && ordered(drive, ['for ((index, effect)', 'when (val step = execute(', 'is EffectStep.Fault -> return halt(',
       'for (event in outcomes)', 'TransferReducer.apply(requireCurrent(), event)']) &&
     ordered(save, ['store.loadSnapshot(target.transferId)', 'if (requireNew && previous != null)',
-      'if (previous == target)', 'store.saveTransition(previous, target)']) &&
+      'if (previous != null && previous.hasSameDurableContent(target))', 'store.saveTransition(previous, target)']) &&
     save.includes('!isCheckpointAdjusted(previous, expectedPrevious, target)') &&
     adjusted.includes('stored.confirmedBytes == expected.optimisticBytes') &&
     adjusted.includes('stored.confirmedBytes == target.confirmedBytes') &&

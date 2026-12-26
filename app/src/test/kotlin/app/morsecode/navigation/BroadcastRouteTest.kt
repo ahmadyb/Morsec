@@ -41,7 +41,7 @@ class BroadcastRouteTest {
 
     @Test
     fun `a phone's receiving route names that phone`() {
-        assertEquals("broadcast/receiver/r", Routes.broadcastReceiver("r"))
+        assertEquals("broadcast/receiver/${BroadcastFixtures.ravi.peerId}", Routes.broadcastReceiver(BroadcastFixtures.ravi.peerId))
         assertEquals("recipient", Routes.BROADCAST_RECIPIENT_ARG)
         assertTrue(Routes.BROADCAST_RECEIVER.contains("{${Routes.BROADCAST_RECIPIENT_ARG}}"))
     }
@@ -49,7 +49,7 @@ class BroadcastRouteTest {
     @Test
     fun `a phone's completion is that phone's receiving route plus one segment`() {
         // Derived rather than written twice, so the two cannot drift into two different phones.
-        listOf("r", "p", "s").forEach { phone ->
+        listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId, BroadcastFixtures.samsung.peerId).forEach { phone ->
             val receiving = Routes.broadcastReceiver(phone)
             val completion = Routes.broadcastReceived(phone)
 
@@ -60,14 +60,14 @@ class BroadcastRouteTest {
 
     @Test
     fun `the chosen token the route carries is the selection's own`() {
-        val selection = BroadcastSelection(peers = BroadcastFixtures.discovered, chosen = setOf("p", "r"))
+        val selection = BroadcastSelection(peers = BroadcastFixtures.discovered, chosen = setOf(BroadcastFixtures.pixel.peerId, BroadcastFixtures.ravi.peerId))
         val route = Routes.broadcastSender(selection.chosenToken)
         val token = route.substringAfter("chosen=")
 
-        assertEquals("the token is written in one order however it was chosen", "p,r", token)
+        assertEquals("the token is written in one order however it was chosen", listOf(BroadcastFixtures.pixel.peerId, BroadcastFixtures.ravi.peerId).sorted().joinToString(","), token)
         assertEquals(
             "and reading it back offers the same phones, in the discovery's order",
-            listOf("r", "p"),
+            listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId),
             BroadcastSelection.fromToken(BroadcastFixtures.discovered, token).selected.map { it.peerId },
         )
     }
@@ -79,7 +79,7 @@ class BroadcastRouteTest {
 
         assertEquals(
             "the browser in the discovered list is not a recipient, whatever the route says",
-            listOf("r"),
+            listOf(BroadcastFixtures.ravi.peerId),
             BroadcastSelection.fromToken(BroadcastFixtures.discovered, token).selected.map { it.peerId },
         )
     }

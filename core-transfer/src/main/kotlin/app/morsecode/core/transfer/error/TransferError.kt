@@ -149,6 +149,18 @@ public sealed class TransferError {
     /** `"code: detail"`, safe to show in the UI or write to the log. */
     public fun describe(): String = "$code: $detail"
 
+    /**
+     * True when [other] carries the same durable form of this failure: the same
+     * code, redacted detail, retryability, origin and category. A persisted
+     * failure round-trips through [restore] as a [RestoredError], which is never
+     * data-class equal to the typed subclass that produced it (several of those
+     * carry fields the persisted form does not record), so snapshot CAS
+     * comparisons must use this durable form rather than instance equality.
+     */
+    public fun hasSameDurableForm(other: TransferError?): Boolean =
+        other != null && code == other.code && detail == other.detail &&
+            retryable == other.retryable && origin == other.origin && category == other.category
+
     /** Hostile input produced a frame this build cannot interpret. */
     public data class MalformedFrame(public val reason: String) : TransferError() {
         override val code: String = "malformed_frame"

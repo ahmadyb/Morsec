@@ -35,7 +35,7 @@ public object BroadcastFixtures {
 
     /** Ravi's Redmi (`PEERS.r`), on the local network. */
     public val ravi: Peer = Peer(
-        peerId = "r",
+        peerId = "a0000000000000000000000000000001",
         displayName = "Ravi's Redmi",
         endpointId = "192.168.1.42:45454",
         transport = TransportKind.LAN,
@@ -47,7 +47,7 @@ public object BroadcastFixtures {
 
     /** Pixel 7X (`PEERS.p`), within Nearby range. */
     public val pixel: Peer = Peer(
-        peerId = "p",
+        peerId = "b0000000000000000000000000000002",
         displayName = "Pixel 7X",
         endpointId = "NB-PIXEL7X",
         transport = TransportKind.NEARBY,
@@ -59,7 +59,7 @@ public object BroadcastFixtures {
 
     /** Samsung A14 (`PEERS.s`), on the local network. */
     public val samsung: Peer = Peer(
-        peerId = "s",
+        peerId = "c0000000000000000000000000000003",
         displayName = "Samsung A14",
         endpointId = "192.168.1.51:45454",
         transport = TransportKind.LAN,
@@ -76,7 +76,7 @@ public object BroadcastFixtures {
      * rule has something to refuse and a test has something to assert is absent.
      */
     public val laptop: Peer = Peer(
-        peerId = "o",
+        peerId = "d0000000000000000000000000000004",
         displayName = "Office Laptop",
         endpointId = "webshare-office",
         transport = TransportKind.WEB,
@@ -103,7 +103,7 @@ public object BroadcastFixtures {
 
     /** The reference's starting selection: two phones chosen, which is the minimum. */
     public fun selection(): BroadcastSelection =
-        BroadcastSelection(peers = discovered, chosen = setOf("r", "p"))
+        BroadcastSelection(peers = discovered, chosen = setOf(ravi.peerId, pixel.peerId))
 
     /** 144 MB of video. */
     public val holiday: BroadcastFile = BroadcastFile(

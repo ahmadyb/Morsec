@@ -27,7 +27,7 @@ class BroadcastSelectionTest {
     fun `an empty selection offers every phone and asks for two`() {
         val selection = BroadcastSelection(peers = discovered)
 
-        assertEquals(listOf("r", "p", "s"), selection.selectable.map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId, BroadcastFixtures.samsung.peerId), selection.selectable.map { it.peerId })
         assertTrue(selection.selected.isEmpty())
         assertEquals(0, selection.selectedCount)
         assertEquals(2, selection.shortfall)
@@ -90,7 +90,7 @@ class BroadcastSelectionTest {
 
         assertEquals(
             "the list reads the way the screen reads, not the way taps arrived",
-            listOf("r", "s"),
+            listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.samsung.peerId),
             selection.selected.map { it.peerId },
         )
     }
@@ -101,7 +101,7 @@ class BroadcastSelectionTest {
             .toggled(ravi.peerId)
             .toggled(pixel.peerId)
 
-        assertEquals(listOf("r", "p"), twice.selectable.map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId), twice.selectable.map { it.peerId })
         assertEquals("and it cannot count as the second phone by itself", 2, twice.selectedCount)
     }
 
@@ -125,7 +125,7 @@ class BroadcastSelectionTest {
         val backwards = BroadcastSelection(peers = discovered).toggled(pixel.peerId).toggled(ravi.peerId)
 
         assertEquals(forwards.chosenToken, backwards.chosenToken)
-        assertEquals("p,r", forwards.chosenToken)
+        assertEquals(listOf(BroadcastFixtures.pixel.peerId, BroadcastFixtures.ravi.peerId).sorted().joinToString(","), forwards.chosenToken)
     }
 
     @Test
@@ -134,7 +134,7 @@ class BroadcastSelectionTest {
 
         assertEquals(
             "a phone that has gone away, and a device that was never a recipient, are dropped",
-            setOf("r", "p"),
+            setOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId),
             restored.chosen,
         )
     }

@@ -95,7 +95,7 @@ class BroadcastReachabilityTest {
 
     @Test
     fun `a receiver's last file and its summary are reachable at 360 dp`() {
-        showReceiver("s")
+        showReceiver(BroadcastFixtures.samsung.peerId)
 
         assertEquals("this test is the 360 dp proof", 360, windowWidthDp)
 

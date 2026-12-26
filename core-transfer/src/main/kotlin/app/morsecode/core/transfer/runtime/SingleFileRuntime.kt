@@ -1142,14 +1142,14 @@ public class SingleFileRuntime(
         if (requireNew && previous != null) {
             return PortResult.Failed(TransferError.PersistenceConflict("snapshot_already_exists"))
         }
-        if (previous == target) return PortResult.Success(Unit)
+        if (previous != null && previous.hasSameDurableContent(target)) return PortResult.Success(Unit)
         if (requireExisting) return PortResult.Failed(TransferError.PersistenceConflict("expected_snapshot_missing"))
         if (previous == null) {
             if (!requireNew || expectedPrevious != null || target.snapshotVersion != TransferSnapshot.INITIAL_SNAPSHOT_VERSION) {
                 return PortResult.Failed(TransferError.PersistenceConflict("snapshot_previous_missing"))
             }
         } else if (expectedPrevious == null ||
-            (previous != expectedPrevious && !isCheckpointAdjusted(previous, expectedPrevious, target)) ||
+            (!previous.hasSameDurableContent(expectedPrevious) && !isCheckpointAdjusted(previous, expectedPrevious, target)) ||
             previous.transferId != target.transferId || previous.sessionId != target.sessionId ||
             previous.batchId != target.batchId || previous.recipientId != target.recipientId ||
             previous.direction != target.direction || previous.descriptor != target.descriptor ||
@@ -1172,7 +1172,9 @@ public class SingleFileRuntime(
         stored.confirmedBytes > expected.confirmedBytes && stored.confirmedBytes == expected.optimisticBytes &&
         stored.confirmedBytes == target.confirmedBytes && stored.optimisticBytes == expected.optimisticBytes &&
         stored.lastAcknowledgedSequence == expected.lastAcknowledgedSequence && stored.retryCount == expected.retryCount &&
-        stored.failure == expected.failure && stored.verification == expected.verification &&
+        (stored.failure == null && expected.failure == null ||
+            stored.failure?.hasSameDurableForm(expected.failure) == true) &&
+        stored.verification == expected.verification &&
         stored.remotePaused == expected.remotePaused && stored.snapshotVersion == expected.snapshotVersion &&
         stored.queueOrder == expected.queueOrder
 

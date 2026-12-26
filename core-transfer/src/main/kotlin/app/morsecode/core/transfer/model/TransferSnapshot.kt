@@ -150,6 +150,28 @@ public data class TransferSnapshot(
         }
     }
 
+    /**
+     * True when every field matches [other], with [failure] compared in its
+     * durable form (see [TransferError.hasSameDurableForm]). This is the
+     * equality snapshot-store CAS checks need: a row decoded from durable
+     * storage carries a restored failure, never the typed instance the
+     * reducer produced, so plain data-class equality would report a conflict
+     * on every transition whose predecessor carries a failure. Every other
+     * field round-trips exactly, so this differs from `==` only in [failure].
+     */
+    public fun hasSameDurableContent(other: TransferSnapshot): Boolean =
+        transferId == other.transferId && sessionId == other.sessionId &&
+            batchId == other.batchId && recipientId == other.recipientId &&
+            direction == other.direction && descriptor == other.descriptor &&
+            state == other.state && confirmedBytes == other.confirmedBytes &&
+            optimisticBytes == other.optimisticBytes &&
+            lastAcknowledgedSequence == other.lastAcknowledgedSequence &&
+            retryCount == other.retryCount &&
+            (failure == null && other.failure == null ||
+                failure?.hasSameDurableForm(other.failure) == true) &&
+            verification == other.verification && remotePaused == other.remotePaused &&
+            snapshotVersion == other.snapshotVersion && queueOrder == other.queueOrder
+
     public val fileId: FileId get() = descriptor.fileId
     public val totalBytes: Long get() = descriptor.totalBytes
     public val chunkSize: ChunkSize get() = descriptor.chunkSize

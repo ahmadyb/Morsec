@@ -99,7 +99,7 @@ class BroadcastSessionTest {
     fun `a repeated recipient id is one phone`() {
         val twice = listOf(ravi, ravi, pixel)
 
-        assertEquals(listOf("r", "p"), BroadcastMath.distinctRecipients(twice).map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId), BroadcastMath.distinctRecipients(twice).map { it.peerId })
     }
 
     @Test
@@ -129,7 +129,7 @@ class BroadcastSessionTest {
     fun `a device a broadcast may not address is not a recipient`() {
         val withLaptop = listOf(ravi, BroadcastFixtures.laptop)
 
-        assertEquals(listOf("r"), BroadcastMath.distinctRecipients(withLaptop).map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId), BroadcastMath.distinctRecipients(withLaptop).map { it.peerId })
         assertFalse("a browser or laptop is not a phone that installs the app", BroadcastFixtures.laptop.isBroadcastEligible)
     }
 
@@ -145,7 +145,7 @@ class BroadcastSessionTest {
         )
 
         assertNotNull(started)
-        assertEquals(listOf("r", "p"), started!!.uniqueRecipients.map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId), started!!.uniqueRecipients.map { it.peerId })
         assertEquals(3, started.uniqueFiles.size)
         assertEquals("three files to two phones is six deliveries", 6, started.allDeliveries.size)
         assertTrue(started.allDeliveries.all { it.state == TransferState.QUEUED })
@@ -176,11 +176,11 @@ class BroadcastSessionTest {
     @Test
     fun `cancelling one phone's delivery leaves every other delivery object untouched`() {
         val session = mixed()
-        val sick = DeliveryKey("s", holiday)
+        val sick = DeliveryKey(BroadcastFixtures.samsung.peerId, holiday)
         val healthy = listOf(
-            DeliveryKey("r", holiday),
-            DeliveryKey("p", holiday),
-            DeliveryKey("s", photo),
+            DeliveryKey(BroadcastFixtures.ravi.peerId, holiday),
+            DeliveryKey(BroadcastFixtures.pixel.peerId, holiday),
+            DeliveryKey(BroadcastFixtures.samsung.peerId, photo),
         )
 
         val after = BroadcastRules.apply(session, sick, TransferRowAction.CANCEL)
@@ -194,19 +194,19 @@ class BroadcastSessionTest {
     @Test
     fun `a failed phone does not fail the batch for the phones that are fine`() {
         val session = mixed()
-        val after = BroadcastRules.apply(session, DeliveryKey("p", holiday), TransferRowAction.CANCEL)
+        val after = BroadcastRules.apply(session, DeliveryKey(BroadcastFixtures.pixel.peerId, holiday), TransferRowAction.CANCEL)
 
         assertEquals("the cancelled delivery is counted once", 1, after.result.cancelled)
         assertEquals("the batch is not complete while other files still run", false, after.result.complete)
         assertEquals(
             "Ravi's delivered file is still delivered",
             TransferState.DONE,
-            after.delivery(DeliveryKey("r", holiday))!!.state,
+            after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, holiday))!!.state,
         )
         assertEquals(
             "and the same delivery that failed for one phone is still fine for the other",
             TransferState.DONE,
-            after.delivery(DeliveryKey("r", photo))!!.state,
+            after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, photo))!!.state,
         )
     }
 
@@ -219,10 +219,10 @@ class BroadcastSessionTest {
             recipients = listOf(ravi, pixel),
             deliveries = listOf(
                 delivery(
-                    "r", "a", TransferState.SENDING,
+                    BroadcastFixtures.ravi.peerId, "a", TransferState.SENDING,
                     transferred = 25_000_000L, speed = 1_000_000L, totalBytes = 100_000_000L,
                 ),
-                delivery("p", "a", TransferState.QUEUED, totalBytes = 100_000_000L),
+                delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.QUEUED, totalBytes = 100_000_000L),
             ).associateBy { it.key },
         )
 
@@ -237,24 +237,24 @@ class BroadcastSessionTest {
         val session = mixed()
         val before = session.deliveriesFor(holiday).associateBy { it.recipientId }
 
-        val after = BroadcastRules.apply(session, DeliveryKey("p", holiday), TransferRowAction.PAUSE)
+        val after = BroadcastRules.apply(session, DeliveryKey(BroadcastFixtures.pixel.peerId, holiday), TransferRowAction.PAUSE)
 
-        assertEquals(TransferState.PAUSED, after.delivery(DeliveryKey("p", holiday))!!.state)
-        assertEquals(0L, after.delivery(DeliveryKey("p", holiday))!!.speedBytesPerSecond)
-        assertSame(before.getValue("r"), after.delivery(DeliveryKey("r", holiday)))
-        assertSame(before.getValue("s"), after.delivery(DeliveryKey("s", holiday)))
+        assertEquals(TransferState.PAUSED, after.delivery(DeliveryKey(BroadcastFixtures.pixel.peerId, holiday))!!.state)
+        assertEquals(0L, after.delivery(DeliveryKey(BroadcastFixtures.pixel.peerId, holiday))!!.speedBytesPerSecond)
+        assertSame(before.getValue(BroadcastFixtures.ravi.peerId), after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, holiday)))
+        assertSame(before.getValue(BroadcastFixtures.samsung.peerId), after.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, holiday)))
     }
 
     @Test
     fun `updating one file's delivery does not disturb that phone's other files`() {
         val session = mixed()
-        val before = session.deliveriesTo("r").associateBy { it.fileId }
+        val before = session.deliveriesTo(BroadcastFixtures.ravi.peerId).associateBy { it.fileId }
 
-        val after = BroadcastRules.apply(session, DeliveryKey("r", live), TransferRowAction.CANCEL)
+        val after = BroadcastRules.apply(session, DeliveryKey(BroadcastFixtures.ravi.peerId, live), TransferRowAction.CANCEL)
 
-        assertEquals(TransferState.CANCELLED, after.delivery(DeliveryKey("r", live))!!.state)
-        assertSame(before.getValue(holiday), after.delivery(DeliveryKey("r", holiday)))
-        assertSame(before.getValue(photo), after.delivery(DeliveryKey("r", photo)))
+        assertEquals(TransferState.CANCELLED, after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, live))!!.state)
+        assertSame(before.getValue(holiday), after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, holiday)))
+        assertSame(before.getValue(photo), after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, photo)))
     }
 
     @Test
@@ -265,23 +265,23 @@ class BroadcastSessionTest {
             files = listOf(file("a", 100_000_000L)),
             recipients = listOf(ravi, pixel),
             deliveries = listOf(
-                delivery("r", "a", TransferState.SENDING, transferred = 10_000_000L, speed = 4_800_000L, totalBytes = 100_000_000L),
-                delivery("p", "a", TransferState.SENDING, transferred = 10_000_000L, speed = 5_400_000L, totalBytes = 100_000_000L),
+                delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.SENDING, transferred = 10_000_000L, speed = 4_800_000L, totalBytes = 100_000_000L),
+                delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.SENDING, transferred = 10_000_000L, speed = 5_400_000L, totalBytes = 100_000_000L),
             ).associateBy { it.key },
         )
         assertEquals("two phones moving at once add up", 10_200_000L, session.result.combinedThroughput)
 
-        val after = BroadcastRules.apply(session, DeliveryKey("p", "a"), TransferRowAction.PAUSE)
+        val after = BroadcastRules.apply(session, DeliveryKey(BroadcastFixtures.pixel.peerId, "a"), TransferRowAction.PAUSE)
 
-        assertSame("the phone that is fine is not replaced", session.delivery(DeliveryKey("r", "a")), after.delivery(DeliveryKey("r", "a")))
-        assertEquals("and it keeps its speed", 4_800_000L, after.delivery(DeliveryKey("r", "a"))!!.speedBytesPerSecond)
+        assertSame("the phone that is fine is not replaced", session.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, "a")), after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, "a")))
+        assertEquals("and it keeps its speed", 4_800_000L, after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, "a"))!!.speedBytesPerSecond)
         assertEquals("only what still moves is counted", 4_800_000L, after.result.combinedThroughput)
     }
 
     @Test
     fun `resuming one phone returns it to the state its direction calls moving, at its offset`() {
         val held = mixed()
-        val key = DeliveryKey("s", holiday)
+        val key = DeliveryKey(BroadcastFixtures.samsung.peerId, holiday)
         assertEquals(TransferState.PAUSED, held.delivery(key)!!.state)
 
         val resumed = BroadcastRules.apply(held, key, TransferRowAction.RESUME)
@@ -291,7 +291,7 @@ class BroadcastSessionTest {
         assertEquals(
             "and no other phone was touched",
             TransferState.SENDING,
-            resumed.delivery(DeliveryKey("p", holiday))!!.state,
+            resumed.delivery(DeliveryKey(BroadcastFixtures.pixel.peerId, holiday))!!.state,
         )
     }
 
@@ -299,14 +299,14 @@ class BroadcastSessionTest {
     fun `a paused delivery that is resumed in the receiving direction receives again`() {
         val incoming = mixed().copy(
             deliveries = mixed().deliveries + (
-                DeliveryKey("r", holiday) to
-                    delivery("r", holiday, TransferState.PAUSED, transferred = 83_500_000L, incoming = true)
+                DeliveryKey(BroadcastFixtures.ravi.peerId, holiday) to
+                    delivery(BroadcastFixtures.ravi.peerId, holiday, TransferState.PAUSED, transferred = 83_500_000L, incoming = true)
                 ),
         )
 
-        val resumed = BroadcastRules.apply(incoming, DeliveryKey("r", holiday), TransferRowAction.RESUME)
+        val resumed = BroadcastRules.apply(incoming, DeliveryKey(BroadcastFixtures.ravi.peerId, holiday), TransferRowAction.RESUME)
 
-        assertEquals(TransferState.RECEIVING, resumed.delivery(DeliveryKey("r", holiday))!!.state)
+        assertEquals(TransferState.RECEIVING, resumed.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, holiday))!!.state)
     }
 
     @Test
@@ -317,17 +317,17 @@ class BroadcastSessionTest {
             files = listOf(file("a", 100L)),
             recipients = listOf(ravi, pixel),
             deliveries = listOf(
-                delivery("r", "a", TransferState.VERIFYING, transferred = 100L),
-                delivery("p", "a", TransferState.VERIFYING, transferred = 100L),
+                delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.VERIFYING, transferred = 100L),
+                delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.VERIFYING, transferred = 100L),
             ).associateBy { it.key },
         )
 
-        assertEquals(verifying, BroadcastRules.apply(verifying, DeliveryKey("r", "a"), TransferRowAction.PAUSE))
-        assertEquals(verifying, BroadcastRules.apply(verifying, DeliveryKey("r", "a"), TransferRowAction.RETRY))
+        assertEquals(verifying, BroadcastRules.apply(verifying, DeliveryKey(BroadcastFixtures.ravi.peerId, "a"), TransferRowAction.PAUSE))
+        assertEquals(verifying, BroadcastRules.apply(verifying, DeliveryKey(BroadcastFixtures.ravi.peerId, "a"), TransferRowAction.RETRY))
         assertEquals(
             "the model has no way to cancel a verification",
             verifying,
-            BroadcastRules.apply(verifying, DeliveryKey("r", "a"), TransferRowAction.CANCEL),
+            BroadcastRules.apply(verifying, DeliveryKey(BroadcastFixtures.ravi.peerId, "a"), TransferRowAction.CANCEL),
         )
         assertTrue("a verifying delivery is still unfinished", verifying.result.pending > 0)
         assertFalse(verifying.result.complete)
@@ -336,7 +336,7 @@ class BroadcastSessionTest {
     @Test
     fun `a failed delivery is retried from the beginning with a clean checksum answer`() {
         val session = mixed()
-        val key = DeliveryKey("s", photo)
+        val key = DeliveryKey(BroadcastFixtures.samsung.peerId, photo)
 
         assertEquals(TransferState.FAILED, session.delivery(key)!!.state)
 
@@ -376,24 +376,24 @@ class BroadcastSessionTest {
         assertEquals(
             "a delivered file stays delivered",
             TransferState.DONE,
-            resumed.delivery(DeliveryKey("r", holiday))!!.state,
+            resumed.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, holiday))!!.state,
         )
         assertEquals(
             "a skipped file stays skipped until someone retries it",
             TransferState.SKIPPED,
-            resumed.delivery(DeliveryKey("s", live))!!.state,
+            resumed.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, live))!!.state,
         )
     }
 
     @Test
     fun `pausing one phone's share leaves the other phones identical`() {
         val session = mixed()
-        val others = session.allDeliveries.filter { it.recipientId != "p" }
+        val others = session.allDeliveries.filter { it.recipientId != BroadcastFixtures.pixel.peerId }
 
-        val after = BroadcastRules.pauseAll(session, recipientId = "p")
+        val after = BroadcastRules.pauseAll(session, recipientId = BroadcastFixtures.pixel.peerId)
 
         others.forEach { delivery -> assertSame("${delivery.key}", delivery, after.delivery(delivery.key)) }
-        assertTrue(after.deliveriesTo("p").none { it.state.isActive })
+        assertTrue(after.deliveriesTo(BroadcastFixtures.pixel.peerId).none { it.state.isActive })
     }
 
     @Test
@@ -412,15 +412,15 @@ class BroadcastSessionTest {
         val session = mixed()
 
         // Samsung has a held delivery and nothing moving, so its own control offers to resume.
-        assertEquals(TransferAllLabel.RESUME_ALL, session.allActionFor("s").label)
-        assertTrue(session.allActionFor("s").enabled)
+        assertEquals(TransferAllLabel.RESUME_ALL, session.allActionFor(BroadcastFixtures.samsung.peerId).label)
+        assertTrue(session.allActionFor(BroadcastFixtures.samsung.peerId).enabled)
 
-        val resumed = BroadcastRules.toggleAll(session, recipientId = "s")
-        assertTrue(resumed.deliveriesTo("s").none { it.state == TransferState.PAUSED })
+        val resumed = BroadcastRules.toggleAll(session, recipientId = BroadcastFixtures.samsung.peerId)
+        assertTrue(resumed.deliveriesTo(BroadcastFixtures.samsung.peerId).none { it.state == TransferState.PAUSED })
         assertEquals(
             "and nobody else was moved",
             TransferState.SENDING,
-            resumed.delivery(DeliveryKey("p", holiday))!!.state,
+            resumed.delivery(DeliveryKey(BroadcastFixtures.pixel.peerId, holiday))!!.state,
         )
     }
 
@@ -442,31 +442,31 @@ class BroadcastSessionTest {
 
         assertEquals("nothing is left to run", 0, after.result.pending)
         assertTrue(after.result.complete)
-        assertEquals("the delivered files stay delivered", TransferState.DONE, after.delivery(DeliveryKey("r", holiday))!!.state)
+        assertEquals("the delivered files stay delivered", TransferState.DONE, after.delivery(DeliveryKey(BroadcastFixtures.ravi.peerId, holiday))!!.state)
         assertEquals(
             "a held file ends cancelled, keeping where it stopped",
             TransferState.CANCELLED,
-            after.delivery(DeliveryKey("s", holiday))!!.state,
+            after.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, holiday))!!.state,
         )
-        assertEquals("83.5 MB", 83_500_000L, after.delivery(DeliveryKey("s", holiday))!!.transferred)
+        assertEquals("83.5 MB", 83_500_000L, after.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, holiday))!!.transferred)
     }
 
     @Test
     fun `ending one phone's session leaves the batch open for the others`() {
         val session = mixed()
 
-        val after = BroadcastRules.end(session, recipientId = "p")
+        val after = BroadcastRules.end(session, recipientId = BroadcastFixtures.pixel.peerId)
 
-        assertTrue("that phone is finished", after.resultFor("p").complete)
+        assertTrue("that phone is finished", after.resultFor(BroadcastFixtures.pixel.peerId).complete)
         assertFalse("the batch as a whole is not", after.result.complete)
         assertEquals(
             "every other phone's deliveries are exactly as they were",
-            session.allDeliveries.filter { it.key.recipientId != "p" },
-            after.allDeliveries.filter { it.key.recipientId != "p" },
+            session.allDeliveries.filter { it.key.recipientId != BroadcastFixtures.pixel.peerId },
+            after.allDeliveries.filter { it.key.recipientId != BroadcastFixtures.pixel.peerId },
         )
         assertTrue(
             "and the others still have work in hand",
-            after.allDeliveries.any { it.recipientId != "p" && it.state != TransferState.DONE },
+            after.allDeliveries.any { it.recipientId != BroadcastFixtures.pixel.peerId && it.state != TransferState.DONE },
         )
     }
 
@@ -482,12 +482,12 @@ class BroadcastSessionTest {
         assertEquals(
             "a failed delivery stays, because there is still something to do about it",
             TransferState.FAILED,
-            after.delivery(DeliveryKey("s", photo))!!.state,
+            after.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, photo))!!.state,
         )
         assertEquals(
             "a skipped delivery stays too",
             TransferState.SKIPPED,
-            after.delivery(DeliveryKey("s", live))!!.state,
+            after.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, live))!!.state,
         )
         assertEquals("the batch is unchanged", session.batchBytes, after.batchBytes)
         assertEquals("the phones are unchanged", session.uniqueRecipients.size, after.uniqueRecipients.size)
@@ -497,12 +497,12 @@ class BroadcastSessionTest {
     fun `clearing one phone clears that phone alone`() {
         val session = mixed()
 
-        val after = BroadcastRules.clearCompleted(session, recipientId = "p")
+        val after = BroadcastRules.clearCompleted(session, recipientId = BroadcastFixtures.pixel.peerId)
 
-        assertTrue(after.deliveriesTo("p").none { it.state == TransferState.DONE })
+        assertTrue(after.deliveriesTo(BroadcastFixtures.pixel.peerId).none { it.state == TransferState.DONE })
         assertTrue(
             "another phone's delivered rows are still there",
-            after.deliveriesTo("r").any { it.state == TransferState.DONE },
+            after.deliveriesTo(BroadcastFixtures.ravi.peerId).any { it.state == TransferState.DONE },
         )
     }
 
@@ -543,7 +543,7 @@ class BroadcastSessionTest {
     fun `a checksum that did not match is a problem, not a delivery`() {
         val session = BroadcastFixtures.completedSession()
         val mismatched = session.withDelivery(
-            session.delivery(DeliveryKey("p", photo))!!.copy(verification = VerificationOutcome.MISMATCH),
+            session.delivery(DeliveryKey(BroadcastFixtures.pixel.peerId, photo))!!.copy(verification = VerificationOutcome.MISMATCH),
         )
 
         assertEquals(1, mismatched.result.mismatched)
@@ -594,8 +594,8 @@ class BroadcastSessionTest {
             files = listOf(file("a", 100L)),
             recipients = listOf(ravi, pixel),
             deliveries = listOf(
-                delivery("r", "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.VERIFIED),
-                delivery("p", "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.PENDING),
+                delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.VERIFIED),
+                delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.PENDING),
             ).associateBy { it.key },
         )
 
@@ -617,13 +617,13 @@ class BroadcastSessionTest {
     @Test
     fun `combined throughput counts only the deliveries that are moving`() {
         val deliveries = listOf(
-            delivery("r", "a", TransferState.SENDING, speed = 4_800_000L),
-            delivery("p", "a", TransferState.RECEIVING, speed = 5_400_000L),
-            delivery("s", "a", TransferState.PAUSED),
-            delivery("s", "b", TransferState.FAILED),
-            delivery("r", "b", TransferState.DONE),
-            delivery("p", "b", TransferState.QUEUED),
-            delivery("s", "c", TransferState.VERIFYING),
+            delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.SENDING, speed = 4_800_000L),
+            delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.RECEIVING, speed = 5_400_000L),
+            delivery(BroadcastFixtures.samsung.peerId, "a", TransferState.PAUSED),
+            delivery(BroadcastFixtures.samsung.peerId, "b", TransferState.FAILED),
+            delivery(BroadcastFixtures.ravi.peerId, "b", TransferState.DONE),
+            delivery(BroadcastFixtures.pixel.peerId, "b", TransferState.QUEUED),
+            delivery(BroadcastFixtures.samsung.peerId, "c", TransferState.VERIFYING),
         )
 
         assertEquals(10_200_000L, BroadcastMath.combinedThroughput(deliveries))
@@ -632,8 +632,8 @@ class BroadcastSessionTest {
     @Test
     fun `a moving delivery that reports no speed is left out rather than counted as zero`() {
         val deliveries = listOf(
-            delivery("r", "a", TransferState.SENDING),
-            delivery("p", "a", TransferState.SENDING, speed = 2_000_000L),
+            delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.SENDING),
+            delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.SENDING, speed = 2_000_000L),
         )
 
         assertEquals(2_000_000L, BroadcastMath.combinedThroughput(deliveries))
@@ -653,16 +653,16 @@ class BroadcastSessionTest {
 
     @Test
     fun `a phone that has received the whole batch reads a hundred percent and no further`() {
-        assertEquals(1f, BroadcastFixtures.completedSession().fractionFor("p"), 0.0001f)
+        assertEquals(1f, BroadcastFixtures.completedSession().fractionFor(BroadcastFixtures.pixel.peerId), 0.0001f)
 
-        val partway = mixed().fractionFor("p")
+        val partway = mixed().fractionFor(BroadcastFixtures.pixel.peerId)
         assertTrue("a phone partway through is between nothing and everything", partway in 0f..1f)
         assertEquals("85.5 MB of a 212.1 MB batch", 0.403f, partway, 0.001f)
         assertEquals(
             "and a phone whose arrived deliveries have all been cleared reads nothing",
             0f,
-            BroadcastRules.clearCompleted(BroadcastFixtures.completedSession(), recipientId = "p")
-                .fractionFor("p"),
+            BroadcastRules.clearCompleted(BroadcastFixtures.completedSession(), recipientId = BroadcastFixtures.pixel.peerId)
+                .fractionFor(BroadcastFixtures.pixel.peerId),
             0.0001f,
         )
     }
@@ -670,7 +670,7 @@ class BroadcastSessionTest {
     @Test
     fun `a delivery cannot confirm more bytes than its file holds`() {
         val overwritten = BroadcastDelivery(
-            recipientId = "r",
+            recipientId = BroadcastFixtures.ravi.peerId,
             fileId = "a",
             totalBytes = 100L,
             transferredBytes = 400L,
@@ -687,10 +687,10 @@ class BroadcastSessionTest {
         assertEquals(
             "a file with nothing in it is complete the moment it is delivered",
             1f,
-            BroadcastDelivery(recipientId = "r", fileId = "empty", totalBytes = 0L, state = TransferState.DONE).fraction,
+            BroadcastDelivery(recipientId = BroadcastFixtures.ravi.peerId, fileId = "empty", totalBytes = 0L, state = TransferState.DONE).fraction,
             0.0001f,
         )
-        assertEquals(0f, BroadcastDelivery.queued("r", zero).fraction, 0.0001f)
+        assertEquals(0f, BroadcastDelivery.queued(BroadcastFixtures.ravi.peerId, zero).fraction, 0.0001f)
     }
 
     // ---------------------------------------------------------------- grouping
@@ -710,8 +710,8 @@ class BroadcastSessionTest {
     @Test
     fun `a group that stopped everywhere without arriving is incomplete, not queued`() {
         val stopped = listOf(
-            delivery("r", "a", TransferState.CANCELLED),
-            delivery("p", "a", TransferState.FAILED),
+            delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.CANCELLED),
+            delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.FAILED),
         )
 
         assertEquals(BroadcastGroupState.INCOMPLETE, BroadcastGroupState.of(stopped))
@@ -729,8 +729,8 @@ class BroadcastSessionTest {
     @Test
     fun `a group where everything arrived but a checksum is missing is complete, not verified`() {
         val unchecked = listOf(
-            delivery("r", "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.PENDING),
-            delivery("p", "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.PENDING),
+            delivery(BroadcastFixtures.ravi.peerId, "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.PENDING),
+            delivery(BroadcastFixtures.pixel.peerId, "a", TransferState.DONE, transferred = 100L, totalBytes = 100L, verification = VerificationOutcome.PENDING),
         )
 
         assertEquals(BroadcastGroupState.COMPLETE, BroadcastGroupState.of(unchecked))
@@ -742,8 +742,8 @@ class BroadcastSessionTest {
     fun `a phone's aggregate state is its own, not the batch's`() {
         val session = mixed()
 
-        assertEquals("Ravi has nothing moving and a file waiting its turn", BroadcastGroupState.QUEUED, session.stateFor("r"))
-        assertEquals("Samsung has nothing moving but is not finished either", BroadcastGroupState.HELD, session.stateFor("s"))
+        assertEquals("Ravi has nothing moving and a file waiting its turn", BroadcastGroupState.QUEUED, session.stateFor(BroadcastFixtures.ravi.peerId))
+        assertEquals("Samsung has nothing moving but is not finished either", BroadcastGroupState.HELD, session.stateFor(BroadcastFixtures.samsung.peerId))
         assertEquals(
             "and the batch's own state is not copied onto either of them",
             BroadcastGroupState.IN_PROGRESS,
@@ -773,21 +773,21 @@ class BroadcastSessionTest {
     fun `the reference fixture is the grid the reference draws, spread across phones`() {
         val session = BroadcastFixtures.session()
 
-        assertEquals(listOf("r", "p", "s"), session.uniqueRecipients.map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId, BroadcastFixtures.samsung.peerId), session.uniqueRecipients.map { it.peerId })
         assertEquals(listOf(holiday, photo, live), session.uniqueFiles.map { it.id })
         assertEquals(9, session.allDeliveries.size)
         assertEquals(
             "no two phones are in the same position, which is the point of the screen",
             TransferState.DONE,
-            session.delivery(DeliveryKey("p", live))!!.state,
+            session.delivery(DeliveryKey(BroadcastFixtures.pixel.peerId, live))!!.state,
         )
         assertEquals(
             TransferState.PAUSED,
-            session.delivery(DeliveryKey("s", holiday))!!.state,
+            session.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, holiday))!!.state,
         )
         assertEquals(
             TransferState.FAILED,
-            session.delivery(DeliveryKey("s", live))!!.state,
+            session.delivery(DeliveryKey(BroadcastFixtures.samsung.peerId, live))!!.state,
         )
     }
 
@@ -795,9 +795,9 @@ class BroadcastSessionTest {
     fun `a fan-out restricted to the chosen phones keeps only those phones`() {
         val two = BroadcastFixtures.sessionFor(listOf(ravi, pixel))
 
-        assertEquals(listOf("r", "p"), two.uniqueRecipients.map { it.peerId })
+        assertEquals(listOf(BroadcastFixtures.ravi.peerId, BroadcastFixtures.pixel.peerId), two.uniqueRecipients.map { it.peerId })
         assertEquals("two phones, three files", 6, two.allDeliveries.size)
-        assertTrue(two.allDeliveries.all { it.recipientId == "r" || it.recipientId == "p" })
+        assertTrue(two.allDeliveries.all { it.recipientId == BroadcastFixtures.ravi.peerId || it.recipientId == BroadcastFixtures.pixel.peerId })
     }
 
     @Test
@@ -823,15 +823,15 @@ class BroadcastSessionTest {
         files = batch,
         recipients = listOf(ravi, pixel, samsung),
         deliveries = listOf(
-            delivery("r", holiday, TransferState.DONE, transferred = 144_000_000L),
-            delivery("p", holiday, TransferState.SENDING, transferred = 60_000_000L, speed = 5_400_000L),
-            delivery("s", holiday, TransferState.PAUSED, transferred = 83_500_000L),
-            delivery("r", photo, TransferState.DONE, transferred = 4_100_000L),
-            delivery("p", photo, TransferState.DONE, transferred = 4_100_000L),
-            delivery("s", photo, TransferState.FAILED, transferred = 1_000_000L),
-            delivery("r", live, TransferState.QUEUED),
-            delivery("p", live, TransferState.SENDING, transferred = 21_400_000L, speed = 4_800_000L),
-            delivery("s", live, TransferState.SKIPPED),
+            delivery(BroadcastFixtures.ravi.peerId, holiday, TransferState.DONE, transferred = 144_000_000L),
+            delivery(BroadcastFixtures.pixel.peerId, holiday, TransferState.SENDING, transferred = 60_000_000L, speed = 5_400_000L),
+            delivery(BroadcastFixtures.samsung.peerId, holiday, TransferState.PAUSED, transferred = 83_500_000L),
+            delivery(BroadcastFixtures.ravi.peerId, photo, TransferState.DONE, transferred = 4_100_000L),
+            delivery(BroadcastFixtures.pixel.peerId, photo, TransferState.DONE, transferred = 4_100_000L),
+            delivery(BroadcastFixtures.samsung.peerId, photo, TransferState.FAILED, transferred = 1_000_000L),
+            delivery(BroadcastFixtures.ravi.peerId, live, TransferState.QUEUED),
+            delivery(BroadcastFixtures.pixel.peerId, live, TransferState.SENDING, transferred = 21_400_000L, speed = 4_800_000L),
+            delivery(BroadcastFixtures.samsung.peerId, live, TransferState.SKIPPED),
         ).associateBy { it.key },
     )
 
