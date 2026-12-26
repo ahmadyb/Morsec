@@ -340,6 +340,13 @@ class LanBroadcastIsolationApi23Test {
         // The identical spec (same transfer id, descriptor and fingerprint) adopts the row.
         val resumedSpec = second.spec("api23-retry-a", "shared.bin", data, recipientId = "peer-a", rewriteFile = false)
         runBlocking { assertEquals(LanTransferCommandResult.Done, second.sender.enqueueOutbound(resumedSpec)) }
+        // Adoption restores the leg at its confirmed frontier in the state it died in
+        // (paused): exactly like the product, an explicit resume sets it going again —
+        // and if the fold left it retryable instead, the retry is the same user action.
+        val resumed = runBlocking { second.sender.resume(spec.transferId) }
+        if (resumed != LanTransferCommandResult.Done) {
+            runBlocking { second.sender.retry(spec.transferId) }
+        }
         awaitCompleted(second.sender, spec.transferId)
         awaitCompleted(second.receiver, spec.transferId)
         assertArrayEquals(data, File(second.receivedBackDir, "shared.bin").readBytes())

@@ -83,27 +83,38 @@ class LanTransferEngineTest {
     private fun root(): File = Files.createTempDirectory("lan-engine-jvm-").toFile().also { roots += it }
 
     /** SSLSocket-shaped transport for the host JVM; never claims TLS. */
-    private class PlainSocket(
-        private val socket: Socket,
-        private val flipByteAt: Long = -1L,
-    ) : SSLSocket() {
+    private class PlainSocket(private val socket: Socket) : SSLSocket() {
+        /**
+         * One-shot tamper state, armed by the harness after pairing (the mux re-acquires
+         * the stream per record, so counting must live here, not in a stream wrapper).
+         * When armed, the [TAMPER_RECORD]th record written gets one flipped byte.
+         */
+        @Volatile var tamperArmed: Boolean = false
+        @Volatile private var armedRecords: Int = 0
+        @Volatile private var tampered: Boolean = false
+
         override fun getInputStream(): InputStream = socket.getInputStream()
         override fun getOutputStream(): OutputStream {
             val raw = socket.getOutputStream()
-            if (flipByteAt < 0L) return raw
-            // One flipped payload byte, well past the pairing handshake: the record AEAD
-            // must catch it, and only on this leg's session.
+            if (!tamperArmed) return raw
+            // The mux writes one sealed record per write call on a fresh stream handle.
+            val recordIndex = synchronized(this) { ++armedRecords }
+            val shouldTamper = recordIndex == TAMPER_RECORD && !tampered
+            if (!shouldTamper) return raw
+            tampered = true
             return object : FilterOutputStream(raw) {
-                private var written = 0L
-                override fun write(b: Int) {
-                    val value = if (written == flipByteAt) b xor 0xFF else b
-                    written++
-                    out.write(value)
-                }
                 override fun write(b: ByteArray, off: Int, len: Int) {
-                    for (i in off until off + len) write(b[i].toInt())
+                    val copy = b.copyOfRange(off, off + len)
+                    val at = copy.size / 2
+                    copy[at] = (copy[at].toInt() xor 0xFF).toByte()
+                    out.write(copy)
                 }
             }
+        }
+
+        private companion object {
+            /** Handshake and metadata go first; the third armed record carries payload. */
+            const val TAMPER_RECORD: Int = 3
         }
         override fun setSoTimeout(value: Int) { socket.soTimeout = value }
         override fun getSoTimeout(): Int = socket.soTimeout
@@ -149,6 +160,9 @@ class LanTransferEngineTest {
             current: TransferSnapshot,
             effects: List<TransferEffect>,
         ): StoreResult {
+            if (checkpointFailureAfterBytes >= 0L && current.confirmedBytes > checkpointFailureAfterBytes) {
+                return StoreResult.Failed(TransferError.PersistenceConflict("injected-full"))
+            }
             synchronized(rows) {
                 if (rows[current.transferId] != previous) {
                     return StoreResult.Failed(TransferError.PersistenceConflict("predecessor"))
@@ -188,7 +202,7 @@ class LanTransferEngineTest {
     }
 
     private inner class Harness(
-        senderFlipByteAt: Long = -1L,
+        tamperSenderLeg: Boolean = false,
         receiverCheckpointFailureAfterBytes: Long = -1L,
     ) : AutoCloseable {
         val directory = root()
@@ -210,7 +224,7 @@ class LanTransferEngineTest {
             val client = Socket().apply { connect(listener.localSocketAddress, 5_000) }
             val peer = listener.accept()
             listener.close()
-            val left = PlainSocket(client, senderFlipByteAt)
+            val left = PlainSocket(client)
             val right = PlainSocket(peer)
             val secret = ByteArray(32) { 0x0a }
             val leftChannel = DeterministicPairingChannel(
@@ -225,6 +239,9 @@ class LanTransferEngineTest {
                 link.initiatorWith(leftChannel, link.initiatorInteraction()),
                 link.responderWith(rightChannel, link.responderInteraction()),
             )
+            // Arm only once pairing is done: the tamper must land on transfer records,
+            // never on the PAKE exchange that established this leg.
+            if (tamperSenderLeg) left.tamperArmed = true
             val senderEngine = LanTransferEngine(
                 senderStore, senderPartials, receivedDir, link.clock,
                 listener = { snapshot -> synchronized(senderHistory) { senderHistory += describe(snapshot) } },
@@ -291,8 +308,8 @@ class LanTransferEngineTest {
 
     private fun harness(): Harness = Harness().also { harnesses += it }
 
-    private fun harness(senderFlipByteAt: Long, receiverCheckpointFailureAfterBytes: Long): Harness =
-        Harness(senderFlipByteAt, receiverCheckpointFailureAfterBytes).also { harnesses += it }
+    private fun harness(tamperSenderLeg: Boolean, receiverCheckpointFailureAfterBytes: Long): Harness =
+        Harness(tamperSenderLeg, receiverCheckpointFailureAfterBytes).also { harnesses += it }
 
     private fun awaitState(description: String, timeoutMillis: Long = 60_000L, probe: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
@@ -523,7 +540,7 @@ class LanTransferEngineTest {
     fun pausingOneBroadcastLegDoesNotPauseTheOther() {
         val a = harness()
         val b = harness()
-        val data = bytes(600_000)
+        val data = bytes(3_000_000)
         val specA = a.spec("pause-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
         val specB = b.spec("pause-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
         runBlocking {
@@ -558,7 +575,7 @@ class LanTransferEngineTest {
     fun disconnectingOneRecipientDoesNotDisturbTheOther() {
         val a = harness()
         val b = harness()
-        val data = bytes(900_000)
+        val data = bytes(3_000_000)
         val specA = a.spec("drop-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
         val specB = b.spec("drop-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
         runBlocking {
@@ -616,7 +633,7 @@ class LanTransferEngineTest {
 
     @Test
     fun tamperedChunkOnOneLegFailsOnlyThatLeg() {
-        val a = harness(senderFlipByteAt = 100_000L, receiverCheckpointFailureAfterBytes = -1L)
+        val a = harness(tamperSenderLeg = true, receiverCheckpointFailureAfterBytes = -1L)
         val b = harness()
         val data = bytes(1_000_000)
         val specA = a.spec("tamper-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
@@ -643,7 +660,7 @@ class LanTransferEngineTest {
 
     @Test
     fun checkpointFailureOnOneLegLeavesTheOtherComplete() {
-        val a = harness(senderFlipByteAt = -1L, receiverCheckpointFailureAfterBytes = 70_000L)
+        val a = harness(tamperSenderLeg = false, receiverCheckpointFailureAfterBytes = 70_000L)
         val b = harness()
         val data = bytes(400_000)
         val specA = a.spec("full-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
@@ -672,7 +689,7 @@ class LanTransferEngineTest {
     fun cancellingOneBroadcastLegLeavesTheOtherToComplete() {
         val a = harness()
         val b = harness()
-        val data = bytes(900_000)
+        val data = bytes(3_000_000)
         val specA = a.spec("cancel-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
         val specB = b.spec("cancel-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
         runBlocking {
@@ -695,7 +712,7 @@ class LanTransferEngineTest {
     fun sourceMutationWhilePausedFailsSafelyOnThatLegOnly() {
         val a = harness()
         val b = harness()
-        val data = bytes(400_000)
+        val data = bytes(3_000_000)
         val specA = a.spec("mutate-a", "shared.bin", data, batch = "batch-9", recipientId = "peer-a")
         val specB = b.spec("mutate-b", "shared.bin", data, batch = "batch-9", recipientId = "peer-b")
         runBlocking {
@@ -711,7 +728,7 @@ class LanTransferEngineTest {
         // The staged source changes under the paused leg: same length, different bytes,
         // fresh mtime. The resume must revalidate and refuse rather than stream a mixture.
         Thread.sleep(50L)
-        File(a.directory, "shared.bin").writeBytes(bytes(400_000).map { (it + 1).toByte() }.toByteArray())
+        File(a.directory, "shared.bin").writeBytes(bytes(3_000_000).map { (it + 1).toByte() }.toByteArray())
 
         awaitCompleted(b.sender, specB.transferId) { b.diagnose(specB.transferId) }
         awaitCompleted(b.receiver, specB.transferId) { b.diagnose(specB.transferId) }
