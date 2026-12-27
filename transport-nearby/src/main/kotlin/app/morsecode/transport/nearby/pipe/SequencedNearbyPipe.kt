@@ -166,7 +166,16 @@ public class SequencedNearbyPipe(
                 }
                 else -> {
                     val gap = sequence - nextExpectedSequence
-                    if (gap > MAX_REORDER_ENTRIES || reorder.containsKey(sequence)) return
+                    // A second copy of a chunk already held for reordering is a duplicate: drop.
+                    if (reorder.containsKey(sequence)) return
+                    // A gap beyond the window means bytes were lost below this layer. The stream
+                    // can never be trusted again — GMS does not deliver with holes — so this is
+                    // fatal (buffered in-order chunks still drain), never a silent drop.
+                    if (gap > MAX_REORDER_ENTRIES) {
+                        dead = true
+                        changed.signalAll()
+                        return
+                    }
                     if (reorder.size >= MAX_REORDER_ENTRIES ||
                         bufferedBytes + decoded.payload.size > MAX_BUFFERED_BYTES
                     ) {

@@ -48,7 +48,10 @@ const pinned = {
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
-  production: '10c344203d10f4dc56f5f948aa77cab2d382452c8ca71a3f8a82a2563589176c',
+  // Milestone 10B checkpoint: the same production additions as the slice-4S pin
+  // (transport-nearby sources, transport-lan engine-pipe siblings, lan->nearby dep);
+  // the readiness/gate pins below still describe the closed gate at milestone 9.
+  production: 'dcb3ab65391cf3f352b36b4786beb7cbe63cafb21a81b7dce0bfbb958af9cc0d',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

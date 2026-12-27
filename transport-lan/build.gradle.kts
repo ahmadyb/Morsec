@@ -73,6 +73,11 @@ kotlin {
 dependencies {
     api(project(":core-model"))
     api(project(":core-transfer"))
+    // The Nearby pipe surface (ChunkPipe/ChunkRead) is the byte channel the SSLEngine pump
+    // sibling reads and writes. This module never references a GMS type: transport-nearby's
+    // public API is GMS-free by construction, and its GMS implementation dependency does not
+    // leak onto this module's compile classpath.
+    api(project(":transport-nearby"))
     // Production payload adapters (the LAN transfer engine's source and
     // destination ports) bind the transfer core to core-storage's typed
     // readers and destination sessions. The dependency is one-way:

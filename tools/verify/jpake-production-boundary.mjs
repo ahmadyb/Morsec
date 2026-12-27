@@ -70,6 +70,10 @@ const AUTHORIZED_JPAKE_FILES = new Set([
   // the set the inertness checks scan -- not because it is trusted, but because it is the one
   // production file where a payload reference or a log line would now be reachable.
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/SecureLanPairingCoordinator.kt',
+  // The Nearby sibling coordinator does the same job over a pipe: it names the suite it offers
+  // (in its PairingOfferV2) and delegates to the same composed path. It is in this set for the
+  // same reason and scanned by the same inertness checks; it implements no PAKE itself.
+  'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/PipeSecurePairingCoordinator.kt',
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/jpake/ModpJpakeFrames.kt',
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/jpake/ModpJpakeSession.kt',
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/pairing/EnteredCodePairingInteraction.kt',
@@ -141,6 +145,14 @@ const PAYLOAD_AUTHORITY_PATH =
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/AuthenticatedControlAuthority.kt';
 const PAYLOAD_CONTROL_CHANNEL_PATH =
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/SecureLanControlChannel.kt';
+/** The Nearby sibling of the control channel: same payload-capability seam, over a pipe pump. */
+const PIPE_CONTROL_CHANNEL_PATH =
+  'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/SecurePipeControlChannel.kt';
+/**
+ * The pipe transfer engine sibling. Referenced before it exists so the claim check below can
+ * require its single claim site from the moment the file lands, and not a moment later.
+ */
+const PIPE_ENGINE_PATH = `${PAYLOAD_PACKAGE}PipeTransferEngine.kt`;
 const MULTIPLEXER_PATH =
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/LanMultiplexedRecordChannel.kt';
 const MULTIPLEXER_TEST_PATH =
@@ -204,6 +216,10 @@ const PAYLOAD_CHAIN_FILES = new Set([
   PAYLOAD_COORDINATOR_PATH,
   PAYLOAD_AUTHORITY_PATH,
   PAYLOAD_CONTROL_CHANNEL_PATH,
+  // The Nearby control channel imports the payload package for exactly the reason the LAN one
+  // does: it carries the dormant payload capability until surrender. It derives no key and
+  // constructs no schedule; those stay in PakeSessionCoordinator.
+  PIPE_CONTROL_CHANNEL_PATH,
   MULTIPLEXER_PATH,
   // The app-side coordinator is the one production caller allowed to open a
   // surrendered transfer session and enqueue outbound deliveries. It owns no
@@ -1961,25 +1977,38 @@ function verify() {
   // which claims the capability once per attached session and nowhere else.
   // The channel's own seam is the one place allowed to forward a claim, and it must stay a single
   // forwarding call: a second site would mean a second path to the same capability.
-  const controlChannelSource = readFileSync(join(ROOT, PAYLOAD_CONTROL_CHANNEL_PATH), 'utf8');
+  // Two transports, two control channels, two engines — but still exactly one claim site per
+  // engine and one forwarding seam per channel. The pipe engine joins the expected set only once
+  // its file exists in production sources; until then the LAN engine is the sole claim site.
+  const controlChannelPaths = [PAYLOAD_CONTROL_CHANNEL_PATH, PIPE_CONTROL_CHANNEL_PATH];
+  const enginePaths = [PAYLOAD_ENGINE_PATH];
+  if (production.some((f) => f.path === PIPE_ENGINE_PATH)) enginePaths.push(PIPE_ENGINE_PATH);
+  const isControlChannel = (path) => controlChannelPaths.includes(path);
   const claimSites = production
-    .filter((f) => f.path !== PAYLOAD_SCHEDULE_PATH && f.path !== PAYLOAD_CONTROL_CHANNEL_PATH)
+    .filter((f) => f.path !== PAYLOAD_SCHEDULE_PATH && !isControlChannel(f.path))
     .filter((f) => /\.claimRecordLayer\(/.test(f.text))
     .map((f) => f.path);
   const dispatchSites = production
-    .filter((f) => f.path !== PAYLOAD_CONTROL_CHANNEL_PATH)
+    .filter((f) => !isControlChannel(f.path))
     .filter((f) => /\.claimPayloadLayer\(/.test(f.text))
     .map((f) => f.path);
-  const seamForwards = (controlChannelSource.match(/\.claimRecordLayer\(\)/g) ?? []).length;
-  const claimOccurrences = production
-    .filter((f) => f.path !== PAYLOAD_SCHEDULE_PATH && f.path !== PAYLOAD_CONTROL_CHANNEL_PATH)
-    .reduce((total, f) => total + ((f.text.match(/\.claimRecordLayer\(/g) ?? []).length), 0);
+  const seamHolds = controlChannelPaths.every((path) => {
+    const source = readFileSync(join(ROOT, path), 'utf8');
+    return (source.match(/\.claimRecordLayer\(\)/g) ?? []).length === 1 &&
+      /internal fun claimPayloadLayer\(\): LanPayloadRecordLayer\?/.test(source);
+  });
+  const claimOccurrencesPerEngine = enginePaths.map((path) => {
+    const source = production.find((f) => f.path === path)?.text ?? '';
+    return (source.match(/\.claimRecordLayer\(/g) ?? []).length;
+  });
   check(
     'only the transfer engine claims the payload capability, exactly once',
-    claimSites.length === 1 && claimSites[0] === PAYLOAD_ENGINE_PATH && claimOccurrences === 1 &&
-      dispatchSites.length === 0 && seamForwards === 1 &&
-      /internal fun claimPayloadLayer\(\): LanPayloadRecordLayer\?/.test(controlChannelSource),
-    [...claimSites, ...dispatchSites].join(', ') || `seam forwards: ${seamForwards}, claims: ${claimOccurrences}`,
+    claimSites.length === enginePaths.length &&
+      enginePaths.every((path) => claimSites.includes(path)) &&
+      claimOccurrencesPerEngine.every((count) => count === 1) &&
+      dispatchSites.length === 0 && seamHolds,
+    [...claimSites, ...dispatchSites].join(', ') ||
+      `engines: ${enginePaths.join(', ')}; claims per engine: ${claimOccurrencesPerEngine.join(', ')}`,
   );
 
   // The capability cannot leave the module, and cannot be serialized or compared by value.

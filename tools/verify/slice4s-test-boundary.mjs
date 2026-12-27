@@ -37,7 +37,10 @@ const PIN = {
   // Phase 1 runtime generalization (pause/resume/cancel/retry/adopt) and the
   // production transfer engine that now calls it. All production source/build
   // files remain fingerprinted; the pin is reviewed at each checkpoint.
-  production: '42c650cc4624cc1fe213a9c45dec7424a091f750641ff3f60191bda8c3321c08',
+  // Milestone 10B checkpoint: transport-nearby production sources (envelope pipe, GMS seam) and
+  // the transport-lan engine-pipe siblings joined the fingerprinted tree; the gate stays closed
+  // (CURRENT_MILESTONE 9) until the atomic activation flip.
+  production: 'a1f382acf4511714ff4690bded6487406c2ff9e949d85113887d75035c32b6eb',
   gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
   readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
