@@ -1,6 +1,7 @@
 package app.morsecode.transport.nearby
 
 import android.content.Context
+import com.google.android.gms.common.ConnectionResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,30 +23,32 @@ public class NearbyAvailabilityTest {
 
     @Test
     public fun successIsAvailable() {
-        assertEquals(NearbyAvailability.Available, checkerFor(0).check())
+        assertEquals(NearbyAvailability.Available, checkerFor(ConnectionResult.SUCCESS).check())
     }
 
     @Test
     public fun documentedCodesMapToHonestReasons() {
-        // ConnectionResult codes: 1 missing, 2 updating, 3 version-update-required/disabled by
-        // availability family, 9 invalid. The checker maps through ConnectionResult constants;
-        // these raw values are the same numbers the constants carry.
-        assertEquals(NearbyUnavailableReason.MISSING, reasonFor(1))
-        assertEquals(NearbyUnavailableReason.UPDATING, reasonFor(2))
-        assertEquals(NearbyUnavailableReason.INVALID, reasonFor(9))
+        // Through the ConnectionResult constants themselves — never raw integers, whose values
+        // are an implementation detail of the resolved play-services-base version.
+        assertEquals(NearbyUnavailableReason.MISSING, reasonFor(ConnectionResult.SERVICE_MISSING))
+        assertEquals(NearbyUnavailableReason.UPDATING, reasonFor(ConnectionResult.SERVICE_UPDATING))
+        assertEquals(
+            NearbyUnavailableReason.UPDATE_REQUIRED,
+            reasonFor(ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED),
+        )
+        assertEquals(NearbyUnavailableReason.DISABLED, reasonFor(ConnectionResult.SERVICE_DISABLED))
+        assertEquals(NearbyUnavailableReason.INVALID, reasonFor(ConnectionResult.SERVICE_INVALID))
         assertEquals(NearbyUnavailableReason.UNKNOWN, reasonFor(77))
     }
 
     @Test
-    public fun versionUpdateRequiredIsDistinctFromMissing() {
-        val required = checkerFor(3).check()
-        assertTrue(required is NearbyAvailability.Unavailable)
-        val reason = (required as NearbyAvailability.Unavailable).reason
-        assertTrue(
-            "code 3 must be an update-style reason, was $reason",
-            reason == NearbyUnavailableReason.UPDATE_REQUIRED || reason == NearbyUnavailableReason.DISABLED,
+    public fun statusCodeIsCarriedForDiagnostics() {
+        val result = checkerFor(ConnectionResult.SERVICE_MISSING).check()
+        assertTrue(result is NearbyAvailability.Unavailable)
+        assertEquals(
+            ConnectionResult.SERVICE_MISSING,
+            (result as NearbyAvailability.Unavailable).statusCode,
         )
-        assertEquals(3, required.statusCode)
     }
 
     @Test
