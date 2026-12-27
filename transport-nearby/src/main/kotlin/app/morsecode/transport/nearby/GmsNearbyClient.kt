@@ -21,6 +21,7 @@ import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.ConnectionsClient
+import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
 import com.google.android.gms.nearby.connection.DiscoveryOptions
 import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
 import com.google.android.gms.nearby.connection.Payload
@@ -38,15 +39,10 @@ public class GmsNearbyClient(
 
     private val client: ConnectionsClient = Nearby.getConnectionsClient(context.applicationContext)
 
-    /** Endpoint-info bytes advertised under the current id, re-offered verbatim after rotation. */
-    @Volatile
-    private var advertisedInfo: ByteArray? = null
-
     private val inFlightSends = AtomicInteger(0)
     private val sendSlotLock = Object()
 
     override fun startAdvertising(name: String, serviceId: String, callback: NearbyConnectionCallback) {
-        advertisedInfo = name.toByteArray(Charsets.UTF_8)
         val options = AdvertisingOptions.Builder().setStrategy(strategy).build()
         client.startAdvertising(name, serviceId, lifecycleBridge(callback), options)
             .addOnCompleteListener { task ->
@@ -57,8 +53,8 @@ public class GmsNearbyClient(
     override fun startDiscovery(serviceId: String, callback: NearbyDiscoveryCallback) {
         val options = DiscoveryOptions.Builder().setStrategy(strategy).build()
         val bridge = object : EndpointDiscoveryCallback() {
-            override fun onEndpointFound(endpointId: String, endpointName: String, foundServiceId: String) {
-                callback.onEndpointFound(endpointId, endpointName, foundServiceId)
+            override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
+                callback.onEndpointFound(endpointId, info.endpointName, info.serviceId)
             }
 
             override fun onEndpointLost(endpointId: String) {
@@ -72,10 +68,9 @@ public class GmsNearbyClient(
     }
 
     override fun requestConnection(localName: String, endpointId: String, callback: NearbyConnectionCallback) {
-        val options = com.google.android.gms.nearby.connection.ConnectionOptions.Builder()
-            .setStrategy(strategy)
-            .build()
-        client.requestConnection(localName, endpointId, lifecycleBridge(callback), options)
+        // Strategy is an advertise/discover setting in this API version; the connection request
+        // itself carries no strategy. The 3-argument overload exists in every supported version.
+        client.requestConnection(localName, endpointId, lifecycleBridge(callback))
             .addOnCompleteListener { task ->
                 if (!task.isSuccessful) callback.onConnectionResult(endpointId, false)
             }
@@ -196,10 +191,10 @@ public class GmsNearbyClient(
                 callback.onDisconnected(endpointId)
             }
 
-            override fun onEndpointIdRotation(endpointId: String): ByteArray? {
-                callback.onEndpointIdRotation(endpointId)
-                return advertisedInfo?.copyOf()
-            }
+            // play-services-nearby 19.3.0 has no endpoint-id-rotation callback (it arrived in a
+            // later release), so there is deliberately no override here. If GMS rotates an id at
+            // runtime, payloads still arrive under the new id and the transport layer rebinds the
+            // single unambiguous live session (see NearbyConnectionsTransport.resolveSession).
         }
 
     private fun payloadBridge(listener: NearbyPayloadListener): PayloadCallback =

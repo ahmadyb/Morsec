@@ -31,6 +31,9 @@ public interface NearbyConnectionCallback {
 
     public fun onDisconnected(endpointId: String)
 
+    /** Advertising failed to start (for example Play services reported an error). */
+    public fun onStartFailed() {}
+
     /**
      * GMS rotated the advertising endpoint id. Connected sessions are unaffected by policy in
      * NearbyConnectionsTransport (the id is remapped when unambiguously identifiable); this hook
