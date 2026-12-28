@@ -256,7 +256,13 @@ public class LanTransferCoordinator @Inject constructor(
                 capabilities = SessionCapabilities.controlOnly(transport),
                 transport = transport,
             )
-            when (val started = providerFor(transport).start(request, discoveryListenerFor(transport))) {
+            // Construction is inside the same guard as the start: a provider whose
+            // construction throws (for example a GMS client built on a device without Play
+            // services) is reported as a discovery that could not start, never as a crash.
+            val started = runCatching {
+                providerFor(transport).start(request, discoveryListenerFor(transport))
+            }.getOrNull()
+            when (started) {
                 is DiscoveryStartResult.Started -> {
                     synchronized(lifecycleLock) {
                         leases[transport] = started.lease
@@ -265,13 +271,14 @@ public class LanTransferCoordinator @Inject constructor(
                     }
                 }
 
-                is DiscoveryStartResult.Failed -> {
+                else -> {
                     synchronized(lifecycleLock) {
                         // A transport that cannot start only repaints the headline state when
                         // nothing is discovering: with LAN live, a missing Play services must
                         // not look like every discovery just failed.
                         if (leases.isEmpty()) {
-                            lastFailureCode = started.failure.code.id
+                            lastFailureCode = (started as? DiscoveryStartResult.Failed)
+                                ?.failure?.code?.id ?: FAILURE_DISCOVERY_UNAVAILABLE
                         }
                         refreshConnectionLocked()
                     }

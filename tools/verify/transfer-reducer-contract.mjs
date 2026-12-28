@@ -61,7 +61,7 @@ const pinned = {
   // wire-contract generalisation; the gate stays closed until the activation flip.
   // Milestone 10B phase 4 checkpoint (activation flip): CURRENT_MILESTONE 10 joins the
   // fingerprinted tree with the qualified dual-provider DI bindings.
-  production: '99131fe585ed53d6eaa68e1a88d4d31e891e111438a8771fc7c8c70a209b3745',
+  production: 'e930ff42860271916f91436010fffcc29016cd6cd07dd38b47b5a7de4a3f5883',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

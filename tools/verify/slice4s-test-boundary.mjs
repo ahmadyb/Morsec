@@ -46,7 +46,7 @@ const PIN = {
   // field now; the payload gate itself is unchanged and still closed.
   // Milestone 10B phase 4 checkpoint (activation flip): CURRENT_MILESTONE is 10, so the
   // Nearby transport and its Doctor check are live; the payload gate pin is unchanged.
-  production: 'e483bbd3eb6ae7047685ffa0c2f261862a4615390a081c32cb0f0ade9d307be1',
+  production: '6d56ae3c82ad76e9131835580e0b81ffeed2ba7cb5fb9240b6aea1b759a67c9c',
   gate: 'fd9e9d56a437a5239cff33a6d106de2fdb922cfad20b567b31d66def4612174f',
   readiness: 'cb9862a8d4ef463528973993863fe1188d2991602c66e4342c5061a8dbaf853e',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
