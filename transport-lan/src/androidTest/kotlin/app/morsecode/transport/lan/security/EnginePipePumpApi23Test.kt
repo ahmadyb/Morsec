@@ -7,10 +7,10 @@
  * graceful close signalling end-of-stream, and refusal when ciphertext is tampered with in flight
  * — both after establishment and during the handshake itself.
  *
- * The API-23 device twin of this proof (real engines, real exporter, app-data round trip and a
- * refused bit-flipped flight) lives in ConscryptApi23CompatibilityTest; this JVM suite proves the
- * production pump's own state machine — budgets, chunking, close semantics and tamper refusal —
- * on every CI run without a device.
+ * They live on device (API 23) because the desktop JVM has no Conscrypt native library to load:
+ * the androidTest classpath is the only CI surface where the bundled provider's engines run for
+ * real. The simulated-engine JVM harness (M10aEngineBytePipeFeasibilityTest) covers the same
+ * state machine shape without native code.
  *
  * STATUS
  *   Experimental, project-defined, not independently cryptographically reviewed. See
@@ -19,6 +19,7 @@
 
 package app.morsecode.transport.lan.security
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.morsecode.core.transfer.session.MonotonicClock
 import app.morsecode.transport.nearby.pipe.ChunkPipe
 import app.morsecode.transport.nearby.pipe.ChunkRead
@@ -34,8 +35,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
 
-class EnginePipePumpTest {
+/** Real-engine pump proof on API 23, matching [ConscryptApi23CompatibilityTest]'s harness style. */
+@RunWith(AndroidJUnit4::class)
+class EnginePipePumpApi23Test {
 
     // --- the in-memory pipe pair -----------------------------------------------------------------
 
