@@ -94,6 +94,15 @@ public class ConnectViewModel @Inject constructor(
         gateway.startDiscovery()
     }
 
+    /**
+     * (Re)starts discovery. The screen calls this again after the user answers the Nearby
+     * runtime-permission request: the coordinator starts exactly the transports that are
+     * still missing, so a grant begins Nearby discovery without disturbing LAN.
+     */
+    public fun startDiscovery() {
+        gateway.startDiscovery()
+    }
+
     /** Connects to the discovered peer with this instance id and begins pairing. */
     public fun connect(peerId: String) {
         val peer = gateway.peers.value.firstOrNull { it.peerInstanceId.value == peerId } ?: return

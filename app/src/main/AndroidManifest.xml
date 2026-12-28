@@ -30,6 +30,18 @@
          while a discovery lease is live. -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Nearby Connections (the transport-nearby library declares the same set). The Bluetooth
+         trio is requested contextually when the user opens Connect on API 31+; BLUETOOTH_SCAN
+         is neverForLocation so no location permission rides along. ACCESS_FINE_LOCATION is
+         the pre-API-31 requirement only and can never be granted above it. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
     <!-- Asked for at the first connection attempt, never at launch: transfer progress
          notifications are useless until a session exists. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

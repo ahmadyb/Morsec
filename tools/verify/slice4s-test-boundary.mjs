@@ -39,15 +39,16 @@ const PIN = {
   // production transfer engine that now calls it. All production source/build
   // files remain fingerprinted; the pin is reviewed at each checkpoint.
   // Milestone 10B checkpoint: transport-nearby production sources (envelope pipe, GMS seam) and
-  // the transport-lan engine-pipe siblings joined the fingerprinted tree; the gate stays closed
-  // (CURRENT_MILESTONE 9) until the atomic activation flip.
+  // the transport-lan engine-pipe siblings joined the fingerprinted tree.
   // Milestone 10B phase 3 checkpoint: the Nearby discovery provider, the pipe multiplexer and
   // pipe transfer engine siblings, and the generalised DiscoveryRequest transport field joined
   // the fingerprinted tree. The gate pin moved only because SessionContracts.kt carries that
-  // field now; the payload gate itself is unchanged and still closed at milestone 9.
-  production: '8f4c4b7f029cdf7cc59e9caf589fa7942e626fdf38b4a5bcdb63dc3263a63d0f',
+  // field now; the payload gate itself is unchanged and still closed.
+  // Milestone 10B phase 4 checkpoint (activation flip): CURRENT_MILESTONE is 10, so the
+  // Nearby transport and its Doctor check are live; the payload gate pin is unchanged.
+  production: 'e483bbd3eb6ae7047685ffa0c2f261862a4615390a081c32cb0f0ade9d307be1',
   gate: 'fd9e9d56a437a5239cff33a6d106de2fdb922cfad20b567b31d66def4612174f',
-  readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
+  readiness: 'cb9862a8d4ef463528973993863fe1188d2991602c66e4342c5061a8dbaf853e',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
 };
@@ -122,7 +123,7 @@ function closedGateAndSchemas(files) {
   const schemas = [...files.keys()].filter(path => path.startsWith('core-data/schemas/app.morsecode.core.data.db.MorseDatabase/')).sort();
   const gate = text(files, P.gate);
   return sha(files.get(P.gate) ?? '') === PIN.gate && sha(files.get(P.readiness) ?? '') === PIN.readiness &&
-    text(files, P.readiness).includes('CURRENT_MILESTONE: Int = 9') &&
+    text(files, P.readiness).includes('CURRENT_MILESTONE: Int = 10') &&
     gate.includes('authority.attemptId != session.attemptId') &&
     gate.includes('authority.isLive(nowElapsedMillis)') &&
     (gate.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1 &&
@@ -197,7 +198,7 @@ function selfTest(files) {
     ['runtime references a real LAN multiplexer', unchangedAndInert, () => mutate(files, P.runtime, 'package app.morsecode.core.transfer.runtime', 'package app.morsecode.core.transfer.runtime\nimport app.morsecode.transport.lan.security.LanMultiplexedRecordChannel')],
     ['production source set imports androidTest', unchangedAndInert, () => mutate(files, 'core-storage/build.gradle.kts', 'android {', 'android { sourceSets.getByName("main").java.srcDir("src/androidTest/kotlin")')],
     ['production constructs runtime', unchangedAndInert, () => add(files, 'app/src/main/kotlin/Injected.kt', 'fun x() = SingleFileRuntime()')],
-    ['readiness changed', closedGateAndSchemas, () => mutate(files, P.readiness, 'CURRENT_MILESTONE: Int = 9', 'CURRENT_MILESTONE: Int = 2')],
+    ['readiness changed', closedGateAndSchemas, () => mutate(files, P.readiness, 'CURRENT_MILESTONE: Int = 10', 'CURRENT_MILESTONE: Int = 2')],
     ['payload gate bypassed', closedGateAndSchemas, () => mutate(files, P.gate, 'authority.attemptId != session.attemptId', 'true')],
     ['Room v1 changed', closedGateAndSchemas, () => mutate(files, P.schema1, '"version": 1', '"version": 9')],
     ['Room v2 changed', closedGateAndSchemas, () => mutate(files, P.schema2, '"version": 2', '"version": 9')],

@@ -58,7 +58,9 @@ import app.morsecode.core.design.icon.MorseIcons
 import app.morsecode.core.design.theme.MorseTextStyles
 import app.morsecode.core.design.theme.MorseTheme
 import app.morsecode.core.model.FeatureArea
+import app.morsecode.core.model.FeatureReadiness
 import app.morsecode.core.model.RecentDevice
+import app.morsecode.core.storage.permissions.PermissionMatrix
 import app.morsecode.transfer.LanTransferCoordinator.ConnectionState
 import app.morsecode.navigation.MorseDestination
 import app.morsecode.ui.common.MorseTabScaffold
@@ -132,6 +134,25 @@ public fun ConnectScreen(
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         viewModel.connect(peerId)
+    }
+
+    // Nearby discovery needs its runtime permissions before Play services will advertise or
+    // scan. Opening Connect is the contextual moment — the user's "find a phone" gesture,
+    // never launch — so ask here for exactly what is missing, and restart discovery for the
+    // answer: a grant starts Nearby alongside the already-running LAN discovery, a refusal
+    // leaves LAN working on its own. LAN needs no runtime permission on any API level.
+    val nearbyPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.startDiscovery()
+    }
+    LaunchedEffect(Unit) {
+        if (FeatureReadiness.isAvailable(FeatureArea.NEARBY_TRANSPORT)) {
+            val missing = PermissionMatrix.missing(context, PermissionMatrix.nearby())
+            if (missing.isNotEmpty()) {
+                nearbyPermissions.launch(missing.toTypedArray())
+            }
+        }
     }
 
     MorseTabScaffold(selected = MorseDestination.CONNECT, onNavigate = onNavigate) {

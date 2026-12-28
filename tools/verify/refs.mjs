@@ -629,7 +629,12 @@ for (const entry of parsedFiles) {
     if (args === null) continue;
     const ownerLine = code.slice(0, m.index).trimEnd().split('\n').pop() || '';
     const owner = /(?:class|object)\s+(\w+)/.exec(ownerLine);
-    const types = [...args.matchAll(/:\s*([\w.<>]+)/g)].map((x) => x[1].split('<')[0].split('.').pop());
+    // Dagger supplies Provider<X> / Lazy<X> exactly when X itself is bound, so unwrap the
+    // deferred wrapper and require the inner binding: deferral must never hide a missing one.
+    const types = [...args.matchAll(/:\s*([\w.<>]+)/g)].map((x) => {
+      const inner = /^(?:Provider|Lazy)<([\w.<>]+)>$/.exec(x[1]);
+      return (inner ? inner[1] : x[1]).split('<')[0].split('.').pop();
+    });
     constructorDeps.push({ rel: entry.rel, owner: owner ? owner[1] : '?', types });
   }
 }

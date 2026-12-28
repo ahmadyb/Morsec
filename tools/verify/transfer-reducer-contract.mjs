@@ -43,21 +43,25 @@ const runtimeSources = new Set([paths.runtime, paths.runtimePorts]);
 const pinned = {
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
-  readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
+  readiness: 'cb9862a8d4ef463528973993863fe1188d2991602c66e4342c5061a8dbaf853e',
   // Milestone 10B phase 3 checkpoint: the gate pin moved only because
   // SessionContracts.kt now carries the DiscoveryRequest transport field; the
-  // payload gate it pins is unchanged and still closed at milestone 9.
+  // payload gate it pins is unchanged and still closed.
+  // Milestone 10B phase 4 checkpoint (activation flip): the readiness pin moved
+  // with CURRENT_MILESTONE 10; the payload gate it pins is unchanged.
   gate: 'fd9e9d56a437a5239cff33a6d106de2fdb922cfad20b567b31d66def4612174f',
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
   // Milestone 10B checkpoint: the same production additions as the slice-4S pin
   // (transport-nearby sources, transport-lan engine-pipe siblings, lan->nearby dep);
-  // the readiness/gate pins below still describe the closed gate at milestone 9.
+  // the readiness/gate pins below describe the closed payload gate at milestone 10.
   // Milestone 10B phase 3 checkpoint: the Nearby discovery provider, pipe multiplexer and
   // pipe transfer engine siblings joined the fingerprinted tree alongside the LAN engine's
   // wire-contract generalisation; the gate stays closed until the activation flip.
-  production: 'f054f9f48d6ca6c1882bb8b151567d0c6d155d9e116cc6b05902753171abab04',
+  // Milestone 10B phase 4 checkpoint (activation flip): CURRENT_MILESTONE 10 joins the
+  // fingerprinted tree with the qualified dual-provider DI bindings.
+  production: '99131fe585ed53d6eaa68e1a88d4d31e891e111438a8771fc7c8c70a209b3745',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([
@@ -433,7 +437,7 @@ function inertRuntimeProtocol(files) {
 function gates(files) {
   const readiness = text(files, paths.readiness), gate = text(files, paths.gate);
   return sha(files.get(paths.readiness) ?? '') === pinned.readiness && sha(files.get(paths.gate) ?? '') === pinned.gate &&
-    /CURRENT_MILESTONE:\s*Int\s*=\s*9\b/.test(readiness) && /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(readiness) &&
+    /CURRENT_MILESTONE:\s*Int\s*=\s*10\b/.test(readiness) && /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(readiness) &&
     gate.includes('authority.attemptId != session.attemptId') &&
     gate.includes('authority.isLive(nowElapsedMillis)') &&
     (gate.match(/PayloadTransferDecision\.Authorized\(/g) ?? []).length === 1;
@@ -589,7 +593,7 @@ function runSelfTests() {
     ['production transport wiring', inertProduction, () => mutate(source, 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/LanPeerDiscoveryProvider.kt', 'package app.morsecode.transport.lan', 'package app.morsecode.transport.lan\nimport app.morsecode.core.transfer.reducer.TransferReducer')],
     ['new reducer caller in editable production source', inertProduction, () => mutate(source, paths.effects, 'public sealed interface TransferEffect {', 'fun start() = TransferReducer.enqueue(x)\npublic sealed interface TransferEffect {')],
     ['changed destination adapter logic', inertProduction, () => mutate(source, 'core-storage/src/main/kotlin/app/morsecode/core/storage/transfer/DestinationSession.kt', 'private var confirmed: Long = initialConfirmedBytes', 'private var confirmed: Long = 0L')],
-    ['milestone gate opened', gates, () => mutate(source, paths.readiness, 'CURRENT_MILESTONE: Int = 9', 'CURRENT_MILESTONE: Int = 2')],
+    ['milestone gate opened', gates, () => mutate(source, paths.readiness, 'CURRENT_MILESTONE: Int = 10', 'CURRENT_MILESTONE: Int = 2')],
     ['payload gate bypassed', gates, () => mutate(source, paths.gate, 'authority.attemptId != session.attemptId', 'true')],
     ['Room v1 changed', schemas, () => mutate(source, paths.schema1, '"version": 1', '"version": 9')],
     ['Room v2 changed', schemas, () => mutate(source, paths.schema2, '"version": 2', '"version": 9')],

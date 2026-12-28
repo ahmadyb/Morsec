@@ -1,3 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Library module manifest: the namespace lives in build.gradle.kts. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<!--
+  Install-time declarations owned by the Nearby Connections transport. The Bluetooth trio is
+  runtime-requested contextually (PermissionMatrix.nearby) on API 31+; BLUETOOTH_SCAN carries
+  neverForLocation so deriving scan results never also demands location on API 31+. Before
+  API 31 the same discovery needs ACCESS_FINE_LOCATION, declared with a hard maxSdkVersion so
+  it can never be granted on a level that has the Bluetooth replacement.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+</manifest>

@@ -6,7 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.os.SystemClock
 import app.morsecode.core.data.settings.SettingsRepository
+import app.morsecode.core.model.FeatureArea
+import app.morsecode.core.model.FeatureReadiness
 import app.morsecode.core.model.TransferState
+import app.morsecode.core.model.TransportKind
+import app.morsecode.core.storage.permissions.PermissionMatrix
 import app.morsecode.core.storage.transfer.AppPrivatePartialStore
 import app.morsecode.core.storage.transfer.FileBackedTransferSources
 import app.morsecode.core.storage.transfer.SourceFingerprintResult
@@ -31,6 +35,7 @@ import app.morsecode.core.transfer.session.DiscoveryStartResult
 import app.morsecode.core.transfer.session.MonotonicClock
 import app.morsecode.core.transfer.session.PairableControlSession
 import app.morsecode.core.transfer.session.PeerDiscoveryProvider
+import app.morsecode.core.transfer.session.SessionCapabilities
 import app.morsecode.core.transfer.session.SecurePairingApprovalRequest
 import app.morsecode.core.transfer.session.SecurePairingListener
 import app.morsecode.core.transfer.session.SecurePairingResult
@@ -41,7 +46,10 @@ import app.morsecode.transport.lan.payload.LanTransferRefusal
 import app.morsecode.transport.lan.payload.LanTransferSession
 import app.morsecode.transport.lan.payload.LanTransferSessionConfig
 import app.morsecode.transport.lan.payload.lanSha256OfSource
+import app.morsecode.transport.lan.di.LanDiscoveryProvider
+import app.morsecode.transport.lan.di.NearbyDiscoveryProvider
 import app.morsecode.transport.lan.payload.openLanTransferSession
+import app.morsecode.transport.lan.payload.openPipeTransferSession
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -59,11 +67,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
- * Owns the live LAN session lifecycle for the app: discovery, connection, pairing and the
+ * Owns the live session lifecycle for the app: discovery, connection, pairing and the
  * transfer engines over the paired sessions.
+ *
+ * Discovery runs over both peer transports at once (LAN and Nearby Connections): each holds
+ * its own lease, its own peer snapshot and its own control sessions, and the coordinator
+ * merges the snapshots for the UI, routes each outgoing connection to the lease that found
+ * the peer, and surrenders each paired session to the engine built for its transport. The
+ * two transports never share a lease, a session, an authority or a recipient entry: a peer
+ * found on one transport is engaged only through that transport.
  *
  * One coordinator per process. It is the only component that may turn a control session into a
  * transfer session, and it does so exactly once per pairing: when the entered-code pairing
@@ -86,7 +102,11 @@ import javax.inject.Singleton
 @Singleton
 public class LanTransferCoordinator @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val provider: PeerDiscoveryProvider,
+    // Injected behind Provider so obtaining the coordinator constructs neither transport:
+    // each provider (and, for Nearby, the GMS client inside it) is built only when its
+    // discovery actually starts.
+    @LanDiscoveryProvider private val lanProvider: Provider<PeerDiscoveryProvider>,
+    @NearbyDiscoveryProvider private val nearbyProvider: Provider<PeerDiscoveryProvider>,
     public val promptState: PairingPromptState,
     private val settings: SettingsRepository,
     override val store: TransferSnapshotStore,
@@ -130,7 +150,7 @@ public class LanTransferCoordinator @Inject constructor(
     private val partialStore = AppPrivatePartialStore(File(context.filesDir, PARTIALS_DIR))
 
     private val mutablePeers = MutableStateFlow<List<DiscoveredPeer>>(emptyList())
-    /** Peers seen by the current discovery lease, latest first-seen order from the provider. */
+    /** Peers seen by the running discovery leases, merged across transports and name-sorted. */
     override val peers: StateFlow<List<DiscoveredPeer>> = mutablePeers.asStateFlow()
 
     /** The outstanding pairing prompt, if a human question is waiting. */
@@ -149,64 +169,130 @@ public class LanTransferCoordinator @Inject constructor(
     override val recipients: StateFlow<List<RecipientInfo>> = mutableRecipients.asStateFlow()
 
     private val lifecycleLock = Any()
-    private var lease: DiscoveryLease? = null
+
+    /** One live discovery lease per running transport, keyed by that transport. Guarded by [lifecycleLock]. */
+    private val leases = mutableMapOf<TransportKind, DiscoveryLease>()
+
+    /** Transports whose start is in flight on [scope]; stops a second start racing the first. Guarded by [lifecycleLock]. */
+    private val startingTransports = mutableSetOf<TransportKind>()
+
+    /** The latest peer snapshot per transport; [peers] publishes their merge. Guarded by [lifecycleLock]. */
+    private val peersByTransport = mutableMapOf<TransportKind, List<DiscoveredPeer>>()
+
     private val sessions = LinkedHashMap<RecipientId, LiveSession>()
     private val transferOwners = mutableMapOf<TransferId, RecipientId>()
     private var primaryRecipientId: RecipientId? = null
     private var lastFailureCode: String? = null
 
-    private val discoveryListener = object : DiscoveryListener {
-        override fun onDiscoveryChanged(
-            phase: DiscoveryPhase,
-            peers: List<DiscoveredPeer>,
-            diagnostics: app.morsecode.core.transfer.session.DiscoveryDiagnostics,
-        ) {
-            mutablePeers.value = peers
+    /**
+     * The discovery listener for one transport. Peer snapshots stay per-transport and are
+     * merged for the UI; an incoming control session is paired exactly as before, because the
+     * session itself carries its negotiated identity and its own surrender path.
+     */
+    private fun discoveryListenerFor(transport: TransportKind): DiscoveryListener =
+        object : DiscoveryListener {
+            override fun onDiscoveryChanged(
+                phase: DiscoveryPhase,
+                peers: List<DiscoveredPeer>,
+                diagnostics: app.morsecode.core.transfer.session.DiscoveryDiagnostics,
+            ) {
+                synchronized(lifecycleLock) {
+                    peersByTransport[transport] = peers
+                    mutablePeers.value = peersByTransport.values.flatten()
+                        .distinctBy { it.peerInstanceId.value }
+                        .sortedWith(
+                            compareBy<DiscoveredPeer> { it.advertisement.displayName.lowercase() }
+                                .thenBy { it.peerInstanceId.value },
+                        )
+                }
+            }
+
+            override fun onIncomingControlSession(result: ControlConnectionResult.Connected) {
+                beginPairing(result.session, peerNameHint = null)
+            }
         }
 
-        override fun onIncomingControlSession(result: ControlConnectionResult.Connected) {
-            beginPairing(result.session, peerNameHint = null)
+    private fun providerFor(transport: TransportKind): PeerDiscoveryProvider = when (transport) {
+        TransportKind.LAN -> lanProvider.get()
+        TransportKind.NEARBY -> nearbyProvider.get()
+        // WEB is not a discovery transport a provider can start; DiscoveryRequest refuses it
+        // before a provider is ever asked, and this coordinator only starts LAN and NEARBY.
+        TransportKind.WEB -> throw IllegalArgumentException("web is not a peer discovery transport")
+    }
+
+    /**
+     * Starts discovery under the user's configured device name on every transport that may
+     * run now: LAN always, Nearby only once its feature is delivered and its runtime
+     * permissions are granted. Already-running transports are left alone, so a second call
+     * after the user grants the Nearby permissions starts exactly the missing transport.
+     */
+    override fun startDiscovery() {
+        scope.launch {
+            val configured = settings.settings.first().deviceName?.takeIf { it.isNotBlank() }
+            val displayName = configured ?: DEFAULT_DEVICE_NAME
+            startTransport(TransportKind.LAN, displayName)
+            if (FeatureReadiness.isAvailable(FeatureArea.NEARBY_TRANSPORT) &&
+                PermissionMatrix.granted(context, PermissionMatrix.nearby())
+            ) {
+                startTransport(TransportKind.NEARBY, displayName)
+            }
+            synchronized(lifecycleLock) { refreshConnectionLocked() }
         }
     }
 
-    /** Starts discovery under the user's configured device name. No-op when already running. */
-    override fun startDiscovery() {
-        synchronized(lifecycleLock) {
-            if (lease != null) return
+    private fun startTransport(transport: TransportKind, displayName: String) {
+        val shouldStart = synchronized(lifecycleLock) {
+            if (leases.containsKey(transport) || !startingTransports.add(transport)) {
+                false
+            } else {
+                true
+            }
         }
-        scope.launch {
-            val configured = settings.settings.first().deviceName?.takeIf { it.isNotBlank() }
+        if (!shouldStart) return
+        try {
             val request = DiscoveryRequest(
-                displayName = configured ?: DEFAULT_DEVICE_NAME,
+                displayName = displayName,
                 appVersion = appVersion(),
+                capabilities = SessionCapabilities.controlOnly(transport),
+                transport = transport,
             )
-            when (val started = provider.start(request, discoveryListener)) {
+            when (val started = providerFor(transport).start(request, discoveryListenerFor(transport))) {
                 is DiscoveryStartResult.Started -> {
                     synchronized(lifecycleLock) {
-                        lease = started.lease
+                        leases[transport] = started.lease
                         lastFailureCode = null
                         refreshConnectionLocked()
                     }
                 }
+
                 is DiscoveryStartResult.Failed -> {
                     synchronized(lifecycleLock) {
-                        lastFailureCode = started.failure.code.id
+                        // A transport that cannot start only repaints the headline state when
+                        // nothing is discovering: with LAN live, a missing Play services must
+                        // not look like every discovery just failed.
+                        if (leases.isEmpty()) {
+                            lastFailureCode = started.failure.code.id
+                        }
                         refreshConnectionLocked()
                     }
                 }
             }
+        } finally {
+            synchronized(lifecycleLock) { startingTransports.remove(transport) }
         }
     }
 
-    /** Stops discovery and releases its lease. Live recipient sessions are not affected. */
+    /** Stops discovery and releases its leases. Live recipient sessions are not affected. */
     override fun stopDiscovery() {
         val held = synchronized(lifecycleLock) {
             if (sessions.isNotEmpty()) return
-            val current = lease
-            lease = null
+            val current = leases.values.toList()
+            leases.clear()
+            peersByTransport.clear()
+            mutablePeers.value = emptyList()
             current
         }
-        held?.close()
+        held.forEach { lease -> runCatching { lease.close() } }
         synchronized(lifecycleLock) { refreshConnectionLocked() }
     }
 
@@ -235,8 +321,13 @@ public class LanTransferCoordinator @Inject constructor(
             lastFailureCode = null
             publishRecipientsLocked()
             refreshConnectionLocked()
-            lease
-        } ?: return
+            // The connection goes out over the transport that found this peer: each lease
+            // speaks only for its own transport's endpoints.
+            leases[peer.advertisement.transport]
+        } ?: run {
+            failRecipient(recipientId, FAILURE_DISCOVERY_UNAVAILABLE)
+            return
+        }
         held.connectSelected(
             peer.peerInstanceId,
             ControlConnectionListener { result ->
@@ -339,17 +430,19 @@ public class LanTransferCoordinator @Inject constructor(
     }
 
     private fun activateEngine(recipientId: RecipientId, pairable: PairableControlSession) {
-        val opened = openLanTransferSession(
-            pairable,
-            LanTransferSessionConfig(
-                store = store,
-                partialStore = partialStore,
-                receivedDir = receivedDir,
-                clock = clock,
-                onControl = {},
-                listener = { snapshot -> onEngineSnapshot(recipientId, snapshot) },
-            ),
+        val config = LanTransferSessionConfig(
+            store = store,
+            partialStore = partialStore,
+            receivedDir = receivedDir,
+            clock = clock,
+            onControl = {},
+            listener = { snapshot -> onEngineSnapshot(recipientId, snapshot) },
         )
+        // Each opener fails closed on the other transport's session type (a type check with
+        // no side effects), so trying the pipe opener first and then the LAN opener surrenders
+        // the session to exactly the engine built for the wire it arrived on.
+        val opened = openPipeTransferSession(pairable, config)
+            ?: openLanTransferSession(pairable, config)
         if (opened == null) {
             failRecipient(recipientId, FAILURE_TRANSFER_UNAVAILABLE)
             return
@@ -836,7 +929,7 @@ public class LanTransferCoordinator @Inject constructor(
             live.any { it.state == RecipientSessionState.CONNECTING } ->
                 ConnectionState.Connecting(live.last { it.state == RecipientSessionState.CONNECTING }.peerName)
             lastFailureCode != null -> ConnectionState.Failed(lastFailureCode.orEmpty())
-            lease != null -> ConnectionState.Discovering
+            leases.isNotEmpty() -> ConnectionState.Discovering
             else -> ConnectionState.Idle
         }
     }
@@ -921,6 +1014,7 @@ public class LanTransferCoordinator @Inject constructor(
         const val FAILURE_UNSUPPORTED_SESSION: String = "unsupported_session"
         const val FAILURE_TRANSFER_UNAVAILABLE: String = "transfer_unavailable"
         const val FAILURE_RECIPIENT_LIMIT: String = "recipient_limit_reached"
+        const val FAILURE_DISCOVERY_UNAVAILABLE: String = "discovery_unavailable"
 
         /**
          * At most this many recipients may be engaged at once: the transport's own

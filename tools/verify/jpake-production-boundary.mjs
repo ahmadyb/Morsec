@@ -541,12 +541,12 @@ function payloadGateRequiresAuthority(contractsText) {
 }
 
 /**
- * Pin the milestone: the LAN MVP milestone (8) with engine, transport and background live, and
- * Nearby still ahead of it (10) so its UI stays honestly gated, plus the readiness comparison.
+ * Pin the milestone: milestone 10 with LAN, Nearby, engine and background live (the M10B
+ * activation flip), plus the readiness comparison.
  */
 function milestonePinsHold(featureReadiness) {
   const code = kotlinWithoutComments(featureReadiness);
-  return /CURRENT_MILESTONE\s*:\s*Int\s*=\s*9\b/.test(code) &&
+  return /CURRENT_MILESTONE\s*:\s*Int\s*=\s*10\b/.test(code) &&
     /TRANSFER_ENGINE\("transfer_engine",\s*5\)/.test(code) &&
     /LAN_TRANSPORT\("lan_transport",\s*6\)/.test(code) &&
     /BACKGROUND_SERVICE\("background_service",\s*8\)/.test(code) &&
@@ -1352,16 +1352,16 @@ function selfTest() {
       'return PayloadTransferDecision.Authorized(session) || PayloadTransferDecision.Authorized(session)')));
 
   const readinessFixture = 'public object FeatureReadiness {\n' +
-    '    public const val CURRENT_MILESTONE: Int = 9\n' +
+    '    public const val CURRENT_MILESTONE: Int = 10\n' +
     '    TRANSFER_ENGINE("transfer_engine", 5),\n' +
     '    LAN_TRANSPORT("lan_transport", 6),\n' +
     '    BACKGROUND_SERVICE("background_service", 8),\n' +
     '    NEARBY_TRANSPORT("nearby_transport", 10),\n' +
     '    public fun isAvailable(area: FeatureArea): Boolean = area.deliveredInMilestone <= CURRENT_MILESTONE\n' +
     '}\n';
-  check('self-test: milestone 9 with the LAN and broadcast areas live passes', milestonePinsHold(readinessFixture));
+  check('self-test: milestone 10 with the LAN, Nearby and broadcast areas live passes', milestonePinsHold(readinessFixture));
   check('self-test: a bumped milestone is caught',
-    !milestonePinsHold(readinessFixture.replace('Int = 9', 'Int = 10')));
+    !milestonePinsHold(readinessFixture.replace('Int = 10', 'Int = 9')));
   check('self-test: an enabled transfer engine is caught',
     !milestonePinsHold(readinessFixture.replace('"transfer_engine", 5', '"transfer_engine", 2')));
   check('self-test: Nearby pulled into the live set is caught',
@@ -1881,10 +1881,11 @@ function verify() {
   check('the shipped manifest is untouched by this work', widened.length === 0,
     widened.join(', '));
 
-  // 6. Milestone and payload gates are exactly the authorised Phase 2 state.
+  // 6. Milestone and payload gates are exactly the authorised M10B state: milestone 10 now
+  //    live, the payload gate itself unchanged.
   const allProduction = production.map((f) => f.text).join('\n');
-  check('the current milestone is 9',
-    /CURRENT_MILESTONE[^=\n]*=\s*9\b/.test(allProduction));
+  check('the current milestone is 10',
+    /CURRENT_MILESTONE[^=\n]*=\s*10\b/.test(allProduction));
   check('the transfer engine is delivered at milestone 5', /TRANSFER_ENGINE/.test(allProduction));
   check('the payload gate authorises only a bound, live authority',
     payloadGateRequiresAuthority(allProduction));
