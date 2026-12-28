@@ -31,14 +31,26 @@ class NearbyPermissionsTest {
     private val context: android.app.Application = RuntimeEnvironment.getApplication()
     private val shadow = Shadows.shadowOf(context)
 
+    // The bounds are part of the contract: at API 34 the legacy permissions (declared with
+    // maxSdkVersion at or below 32) no longer apply, and the modern set does.
     @Test
-    fun mergedManifestDeclaresTheFullNearbyPermissionSet() {
-        @Suppress("DEPRECATION")
-        val info = context.packageManager.getPackageInfo(
-            context.packageName,
-            PackageManager.GET_PERMISSIONS,
+    fun mergedManifestDeclaresTheModernNearbySetAtApi34() {
+        val required = setOf(
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.NEARBY_WIFI_DEVICES,
         )
-        val declared = info.requestedPermissions.orEmpty().toSet()
+        assertEquals(
+            "missing from merged manifest: ${required - declaredPermissions()}",
+            required,
+            declaredPermissions().intersect(required),
+        )
+    }
+
+    @Config(sdk = [30])
+    @Test
+    fun mergedManifestDeclaresTheLegacyNearbySetAtApi30() {
         val required = setOf(
             Manifest.permission.ACCESS_WIFI_STATE,
             Manifest.permission.CHANGE_WIFI_STATE,
@@ -46,13 +58,18 @@ class NearbyPermissionsTest {
             Manifest.permission.BLUETOOTH_ADMIN,
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.NEARBY_WIFI_DEVICES,
         )
-        assertEquals("missing from merged manifest: ${required - declared}", required, declared.intersect(required))
+        assertEquals(
+            "missing from merged manifest: ${required - declaredPermissions()}",
+            required,
+            declaredPermissions().intersect(required),
+        )
     }
+
+    @Suppress("DEPRECATION")
+    private fun declaredPermissions(): Set<String> =
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions.orEmpty().toSet()
 
     @Test
     fun denyingNearbyWifiDevicesClosesTheApi33Gate() {
