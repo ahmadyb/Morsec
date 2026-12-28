@@ -57,7 +57,7 @@ const pinned = {
   // Milestone 10B phase 3 checkpoint: the Nearby discovery provider, pipe multiplexer and
   // pipe transfer engine siblings joined the fingerprinted tree alongside the LAN engine's
   // wire-contract generalisation; the gate stays closed until the activation flip.
-  production: '4cbc1c963564c68cbee3fef06694697da4dfd318c34ed50e3672d7a011e7f987',
+  production: 'f054f9f48d6ca6c1882bb8b151567d0c6d155d9e116cc6b05902753171abab04',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

@@ -45,7 +45,7 @@ const PIN = {
   // pipe transfer engine siblings, and the generalised DiscoveryRequest transport field joined
   // the fingerprinted tree. The gate pin moved only because SessionContracts.kt carries that
   // field now; the payload gate itself is unchanged and still closed at milestone 9.
-  production: 'e6f22c420f6a3a5c51cfd818aa37811afc19908477d6b78fc4fa409a41fa2a0e',
+  production: '8f4c4b7f029cdf7cc59e9caf589fa7942e626fdf38b4a5bcdb63dc3263a63d0f',
   gate: 'fd9e9d56a437a5239cff33a6d106de2fdb922cfad20b567b31d66def4612174f',
   readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',

@@ -196,11 +196,12 @@ internal class LanMultiplexedRecordChannel(
      * how long the caller waits for a record to START. Once its first byte lands the record is
      * guaranteed at least a full control-record budget from that byte to finish assembling
      * (see [RecordDeadlineBox]); the caller's deadline can only extend that, and the session
-     * expiry always caps it. When no deadline is supplied the call waits at most one control
-     * read budget, so a record can never outlive the session that authorises it.
+     * expiry always caps it. The transfer session always supplies a deadline (its idle-wait
+     * budget capped at the session expiry), so a record can never outlive the session that
+     * authorises it.
      */
     override fun receiveNext(
-        deadlineElapsedMillis: Long = operationDeadlineMillis(),
+        deadlineElapsedMillis: Long,
     ): LanMultiplexedReceive = synchronized(readLock) {
         // The caller's deadline bounds how long we wait for a record to START. The moment its
         // first byte lands, [readInto] re-anchors this box to at least a full control-record
@@ -800,12 +801,6 @@ internal class LanMultiplexedRecordChannel(
             value = (value shl 8) or (bytes[offset + index].toLong() and 0xFF)
         }
         return value
-    }
-
-    private fun operationDeadlineMillis(): Long {
-        val now = observeNow() ?: 0L
-        val byBudget = saturatingAdd(now, SecureSessionLimits.CONTROL_RECORD_IO_TIMEOUT_MILLIS.toLong())
-        return if (expiresAtElapsedMillis < byBudget) expiresAtElapsedMillis else byBudget
     }
 
     private fun observeNow(): Long? {
