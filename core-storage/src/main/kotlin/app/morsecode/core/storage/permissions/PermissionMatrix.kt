@@ -53,17 +53,43 @@ public object PermissionMatrix {
     public fun lanDiscovery(sdk: Int = Build.VERSION.SDK_INT): List<String> = emptyList()
 
     /**
-     * Nearby Connections. API 31+ replaced the location requirement with the
-     * neverForLocation Bluetooth permissions; older levels reuse location.
+     * Nearby Connections runtime permissions, bounded exactly as the transport's manifest
+     * declarations are (the set Google's get-started sample prescribes, mirrored in
+     * :transport-nearby's manifest):
+     *
+     * - API 33+: the Bluetooth trio plus NEARBY_WIFI_DEVICES (declared neverForLocation, as
+     *   is BLUETOOTH_SCAN: neither result is ever used as location here).
+     * - API 31-32: the Bluetooth trio plus both location permissions, whose declarations
+     *   run to API 32.
+     * - API 29-30: coarse and fine location.
+     * - API 23-28: coarse location only (the fine declaration starts at API 29).
+     *
+     * ACCESS_WIFI_STATE and CHANGE_WIFI_STATE are also required by Nearby Connections,
+     * but they are normal (install-time) permissions: like [lanDiscovery]'s, they are
+     * manifest declarations, not runtime requests, so they do not appear here.
      */
     public fun nearby(sdk: Int = Build.VERSION.SDK_INT): List<String> = when {
+        sdk >= 33 -> listOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.NEARBY_WIFI_DEVICES,
+        )
+
         sdk >= 31 -> listOf(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_ADVERTISE,
             Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
         )
 
-        else -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        sdk >= 29 -> listOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+
+        else -> listOf(Manifest.permission.ACCESS_COARSE_LOCATION)
     }
 
     /** Ongoing transfer notification. Only a runtime permission from API 33. */

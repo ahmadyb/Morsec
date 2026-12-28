@@ -737,6 +737,81 @@ if (manifest) {
     missing.length ? `not declared: ${missing.map(short).join(', ')}` : `${declaredComponents.length} manifest components`);
 }
 
+/* ------------------------------------------- 3b. Nearby permission audit */
+
+// Play services refuses to advertise or discover when a Nearby Connections permission is
+// missing (each has its own Connections status code), so the prescribed set is pinned
+// here with its per-level bounds: wifi-state pair and legacy Bluetooth pair up to their
+// replacing levels, location through API 32, Bluetooth trio from API 31, and
+// NEARBY_WIFI_DEVICES from API 33 — SCAN and NEARBY_WIFI_DEVICES neverForLocation.
+{
+  const usesPermissionTag = (text, name) => {
+    const m = text.match(new RegExp(`<uses-permission[^>]*android:name="android\\.permission\\.${name}"[^>]*>`));
+    return m ? m[0] : null;
+  };
+  const BOUNDED = [
+    ['ACCESS_WIFI_STATE', ['android:maxSdkVersion="32"']],
+    ['CHANGE_WIFI_STATE', ['android:maxSdkVersion="32"']],
+    ['BLUETOOTH', ['android:maxSdkVersion="30"']],
+    ['BLUETOOTH_ADMIN', ['android:maxSdkVersion="30"']],
+    ['ACCESS_COARSE_LOCATION', ['android:maxSdkVersion="32"']],
+    ['ACCESS_FINE_LOCATION', ['android:minSdkVersion="29"', 'android:maxSdkVersion="32"']],
+    ['BLUETOOTH_ADVERTISE', ['android:minSdkVersion="31"']],
+    ['BLUETOOTH_CONNECT', ['android:minSdkVersion="31"']],
+    ['BLUETOOTH_SCAN', ['android:minSdkVersion="31"', 'android:usesPermissionFlags="neverForLocation"']],
+    ['NEARBY_WIFI_DEVICES', ['android:minSdkVersion="33"', 'android:usesPermissionFlags="neverForLocation"']],
+  ];
+  const nearbyManifestFile = xmlFiles.find((f) => f.endsWith('/transport-nearby/src/main/AndroidManifest.xml'));
+  const appManifestFile = xmlFiles.find((f) => f.endsWith('/app/src/main/AndroidManifest.xml'));
+  const boundFailures = [];
+  if (!nearbyManifestFile || !appManifestFile) {
+    boundFailures.push('a required manifest was not found');
+  } else {
+    const nearbyText = read(nearbyManifestFile);
+    const appText = read(appManifestFile);
+    for (const [name, attrs] of BOUNDED) {
+      const tag = usesPermissionTag(nearbyText, name);
+      if (!tag) boundFailures.push(`transport-nearby manifest missing ${name}`);
+      else for (const attr of attrs) if (!tag.includes(attr)) boundFailures.push(`transport-nearby ${name} missing ${attr}`);
+      if (!usesPermissionTag(appText, name)) boundFailures.push(`app manifest missing ${name}`);
+    }
+  }
+  check('Wiring', 'the Nearby permission set is declared with its API bounds in both manifests',
+    boundFailures.length === 0,
+    boundFailures.length ? boundFailures.slice(0, 6).join('; ') : `${BOUNDED.length} permissions, bounds pinned`);
+
+  // The runtime matrix mirrors those bounds: dangerous permissions only, level by level.
+  // The install-time Wi-Fi state pair must not appear as a runtime request.
+  const matrixFile = kotlinFiles.find((f) => short(f).endsWith('permissions/PermissionMatrix.kt'));
+  const matrixFailures = [];
+  if (!matrixFile) {
+    matrixFailures.push('PermissionMatrix.kt not found');
+  } else {
+    const matrixText = read(matrixFile);
+    const nearbyStart = matrixText.indexOf('fun nearby(');
+    const nearbyEnd = matrixText.indexOf('fun notifications(', nearbyStart);
+    const body = nearbyStart >= 0 && nearbyEnd > nearbyStart ? matrixText.slice(nearbyStart, nearbyEnd) : '';
+    if (!body) matrixFailures.push('nearby() not found');
+    else {
+      for (const perm of ['BLUETOOTH_SCAN', 'BLUETOOTH_ADVERTISE', 'BLUETOOTH_CONNECT',
+        'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'NEARBY_WIFI_DEVICES']) {
+        if (!body.includes(`Manifest.permission.${perm}`)) matrixFailures.push(`nearby() missing ${perm}`);
+      }
+      const wifiIdx = body.indexOf('Manifest.permission.NEARBY_WIFI_DEVICES');
+      if (wifiIdx >= 0 && !/sdk >= 33/.test(body.slice(0, wifiIdx))) {
+        matrixFailures.push('NEARBY_WIFI_DEVICES is not gated to API 33+');
+      }
+      if (body.includes('Manifest.permission.ACCESS_WIFI_STATE') ||
+          body.includes('Manifest.permission.CHANGE_WIFI_STATE')) {
+        matrixFailures.push('install-time Wi-Fi state permissions requested at runtime');
+      }
+    }
+  }
+  check('Wiring', 'the runtime nearby matrix mirrors the declaration bounds',
+    matrixFailures.length === 0,
+    matrixFailures.length ? matrixFailures.slice(0, 6).join('; ') : 'runtime set bounded per API level');
+}
+
 /* --------------------------------------------------------------- 4. hygiene */
 
 // Mirrors the `checkMilestoneHygiene` Gradle task so the rule can be enforced

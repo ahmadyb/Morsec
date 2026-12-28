@@ -61,7 +61,9 @@ const pinned = {
   // wire-contract generalisation; the gate stays closed until the activation flip.
   // Milestone 10B phase 4 checkpoint (activation flip): CURRENT_MILESTONE 10 joins the
   // fingerprinted tree with the qualified dual-provider DI bindings.
-  production: 'e930ff42860271916f91436010fffcc29016cd6cd07dd38b47b5a7de4a3f5883',
+  // Milestone 10B permission-audit checkpoint: PermissionMatrix.nearby() mirrors the
+  // canonical Nearby declaration bounds (NEARBY_WIFI_DEVICES from API 33).
+  production: '8bb53fd370278e2330209b3c6eba0f50d44dd55d4fd54a664fdd02da08cf26cd',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

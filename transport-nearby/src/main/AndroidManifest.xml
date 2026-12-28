@@ -1,18 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Install-time declarations owned by the Nearby Connections transport. The Bluetooth trio is
-  runtime-requested contextually (PermissionMatrix.nearby) on API 31+; BLUETOOTH_SCAN carries
-  neverForLocation so deriving scan results never also demands location on API 31+. Before
-  API 31 the same discovery needs ACCESS_FINE_LOCATION, declared with a hard maxSdkVersion so
-  it can never be granted on a level that has the Bluetooth replacement.
+  The permission set Nearby Connections requires, bounded per API level exactly as Google's
+  get-started sample prescribes. Play services refuses to advertise or discover when a
+  required permission is missing, so the bounds matter as much as the names:
+
+  - ACCESS_WIFI_STATE / CHANGE_WIFI_STATE (normal permissions) and the legacy BLUETOOTH pair
+    apply only up to the levels that replace them.
+  - Location: coarse up to API 32, fine from API 29 to 32. The runtime request
+    (PermissionMatrix.nearby in :core-storage) mirrors these bounds level for level.
+  - API 31+: the Bluetooth trio; BLUETOOTH_SCAN is neverForLocation because scan results are
+    never used as location here.
+  - API 33+: NEARBY_WIFI_DEVICES, likewise neverForLocation.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission
-        android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+        android:name="android.permission.ACCESS_WIFI_STATE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.CHANGE_WIFI_STATE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="32" />
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
+        android:minSdkVersion="29"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADVERTISE"
+        android:minSdkVersion="31" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_CONNECT"
+        android:minSdkVersion="31" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:minSdkVersion="31"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:minSdkVersion="33"
+        android:usesPermissionFlags="neverForLocation" />
 </manifest>
