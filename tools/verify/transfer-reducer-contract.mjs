@@ -44,14 +44,20 @@ const pinned = {
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
   readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
-  gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
+  // Milestone 10B phase 3 checkpoint: the gate pin moved only because
+  // SessionContracts.kt now carries the DiscoveryRequest transport field; the
+  // payload gate it pins is unchanged and still closed at milestone 9.
+  gate: 'fd9e9d56a437a5239cff33a6d106de2fdb922cfad20b567b31d66def4612174f',
   // Includes 4B's transport build changes, the FrameCodec KDoc correction and
   // the Phase 1 production transfer engine in transport-lan (its runtime stays
   // separately checked rather than fingerprinted, and remains core-transfer-only).
   // Milestone 10B checkpoint: the same production additions as the slice-4S pin
   // (transport-nearby sources, transport-lan engine-pipe siblings, lan->nearby dep);
   // the readiness/gate pins below still describe the closed gate at milestone 9.
-  production: 'dcb3ab65391cf3f352b36b4786beb7cbe63cafb21a81b7dce0bfbb958af9cc0d',
+  // Milestone 10B phase 3 checkpoint: the Nearby discovery provider, pipe multiplexer and
+  // pipe transfer engine siblings joined the fingerprinted tree alongside the LAN engine's
+  // wire-contract generalisation; the gate stays closed until the activation flip.
+  production: '4cbc1c963564c68cbee3fef06694697da4dfd318c34ed50e3672d7a011e7f987',
   enums: '3bc58162858ab2f1882da52eba7dd1acdae6fdffaec4a4825e889d4c71db117f',
 };
 const skipDirs = new Set([

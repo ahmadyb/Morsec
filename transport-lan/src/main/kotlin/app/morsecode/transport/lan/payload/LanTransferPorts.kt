@@ -40,7 +40,7 @@ import app.morsecode.core.transfer.runtime.SingleFileDestination
 import app.morsecode.core.transfer.runtime.SingleFileSnapshotStore
 import app.morsecode.core.transfer.runtime.SingleFileSource
 import app.morsecode.transport.lan.security.AuthenticatedControlAuthority
-import app.morsecode.transport.lan.security.LanMultiplexedRecordChannel
+import app.morsecode.transport.lan.security.MultiplexedRecordWire
 import app.morsecode.core.transfer.session.MonotonicClock
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -65,7 +65,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class LanTransferLease(
     private val authorityClosed: () -> Boolean,
-    private val mux: LanMultiplexedRecordChannel,
+    private val mux: MultiplexedRecordWire,
     private val clock: MonotonicClock,
     private val expiresAt: Long,
 ) {

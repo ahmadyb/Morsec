@@ -118,8 +118,18 @@ const PAYLOAD_SCHEDULE_PATH = `${PAYLOAD_PACKAGE}LanPayloadKeySchedule.kt`;
 const PAYLOAD_LAYER_PATH = `${PAYLOAD_PACKAGE}LanPayloadRecordLayer.kt`;
 const PAYLOAD_ENGINE_PATH = `${PAYLOAD_PACKAGE}LanTransferEngine.kt`;
 const PAYLOAD_PORTS_PATH = `${PAYLOAD_PACKAGE}LanTransferPorts.kt`;
+/**
+ * The Nearby pipe engine sibling (Milestone 10B phase 3). Referenced before it existed so the
+ * claim check could require its single claim site from the moment the file landed; it has now
+ * landed as the payload package's reviewed eighth file, sharing the one transfer-session state
+ * machine with the LAN engine over the multiplexed-record wire.
+ */
+const PIPE_ENGINE_PATH = `${PAYLOAD_PACKAGE}PipeTransferEngine.kt`;
 
-/** Every file the payload package may contain. An eighth is a review, not a refactor. */
+/**
+ * Every file the payload package may contain. A ninth is a review, not a refactor: the eighth,
+ * the pipe engine sibling, was reviewed and approved for Milestone 10B phase 3.
+ */
 const PAYLOAD_PACKAGE_FILES = new Set([
   PAYLOAD_FORMAT_PATH,
   PAYLOAD_CODEC_PATH,
@@ -128,6 +138,7 @@ const PAYLOAD_PACKAGE_FILES = new Set([
   PAYLOAD_LAYER_PATH,
   PAYLOAD_ENGINE_PATH,
   PAYLOAD_PORTS_PATH,
+  PIPE_ENGINE_PATH,
 ]);
 
 /**
@@ -148,13 +159,19 @@ const PAYLOAD_CONTROL_CHANNEL_PATH =
 /** The Nearby sibling of the control channel: same payload-capability seam, over a pipe pump. */
 const PIPE_CONTROL_CHANNEL_PATH =
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/SecurePipeControlChannel.kt';
-/**
- * The pipe transfer engine sibling. Referenced before it exists so the claim check below can
- * require its single claim site from the moment the file lands, and not a moment later.
- */
-const PIPE_ENGINE_PATH = `${PAYLOAD_PACKAGE}PipeTransferEngine.kt`;
 const MULTIPLEXER_PATH =
   'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/LanMultiplexedRecordChannel.kt';
+/**
+ * The Nearby pipe multiplexer sibling (Milestone 10B phase 3) and the wire contract both
+ * multiplexers implement. The contract names the shared receive/send outcome types but no wire
+ * format token; the pipe multiplexer frames both formats over the engine pump exactly as the
+ * LAN multiplexer frames them over its socket, so the dispatcher/predicate battery below applies
+ * to both files, with the pump write standing where the socket write stood.
+ */
+const PIPE_MULTIPLEXER_PATH =
+  'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/PipeMultiplexedRecordChannel.kt';
+const MULTIPLEXED_WIRE_PATH =
+  'transport-lan/src/main/kotlin/app/morsecode/transport/lan/security/MultiplexedRecordWire.kt';
 const MULTIPLEXER_TEST_PATH =
   'transport-lan/src/test/kotlin/app/morsecode/transport/lan/security/LanMultiplexedRecordChannelTest.kt';
 const MULTIPLEXER_API23_TEST_PATH =
@@ -221,6 +238,12 @@ const PAYLOAD_CHAIN_FILES = new Set([
   // constructs no schedule; those stay in PakeSessionCoordinator.
   PIPE_CONTROL_CHANNEL_PATH,
   MULTIPLEXER_PATH,
+  // The pipe multiplexer sibling and the wire contract both multiplexers implement (M10B phase
+  // 3): the multiplexer frames payload records over the pump, and the contract carries the
+  // shared outcome types the transfer session dispatches on. Neither derives a key nor claims
+  // a capability; those stay in PakeSessionCoordinator and the two engines.
+  PIPE_MULTIPLEXER_PATH,
+  MULTIPLEXED_WIRE_PATH,
   // The app-side coordinator is the one production caller allowed to open a
   // surrendered transfer session and enqueue outbound deliveries. It owns no
   // framing, derives no key and opens no socket; it composes the already-
@@ -565,11 +588,22 @@ function multiplexerReadsFourBytePrefix(text) {
     /val prefix = ByteArray\(PREFIX_BYTES\)/.test(text);
 }
 
-/** One write call per record, under the one arbiter, released in a finally block. */
-function multiplexerWritesWholeRecordsUnderOneLock(text) {
-  const writes = (text.match(/output\.write\(/g) ?? []).length;
+/**
+ * One write call per record, under the one arbiter, released in a finally block.
+ *
+ * The write (and flush) tokens are parameters because the pipe sibling writes through the pump:
+ * there the single `pump.writePlaintext(` call is both the write and the flush — the pump hands
+ * every produced TLS record to the pipe inside its budget, so there is no separate flush call to
+ * require. The arbiter tokens are identical in both files.
+ */
+function multiplexerWritesWholeRecordsUnderOneLock(
+  text,
+  writePattern = /output\.write\(/g,
+  flushPattern = /output\.flush\(\)/,
+) {
+  const writes = (text.match(writePattern) ?? []).length;
   return writes === 1 &&
-    /output\.flush\(\)/.test(text) &&
+    (flushPattern === null || flushPattern.test(text)) &&
     /releaseWriter\(\)/.test(text) &&
     /acquireWriter\(control\)/.test(text) &&
     /writeLock\.lock\(\)/.test(text) &&
@@ -577,8 +611,8 @@ function multiplexerWritesWholeRecordsUnderOneLock(text) {
 }
 
 /** A sealed record is written once and never re-offered. */
-function multiplexerNeverRetriesAfterSeal(text) {
-  const writes = (text.match(/output\.write\(/g) ?? []).length;
+function multiplexerNeverRetriesAfterSeal(text, writePattern = /output\.write\(/g) {
+  const writes = (text.match(writePattern) ?? []).length;
   return writes === 1 && !/fun retry|\.retry\(|retryWrite/.test(text);
 }
 
@@ -594,10 +628,19 @@ function multiplexerHasBoundedControlPriority(text) {
     /const val MAX_CONSECUTIVE_CONTROL_WRITES: Int = 32\b/.test(text);
 }
 
-/** Payload crosses the boundary only as a TransferFrame, never as raw bytes. */
-function multiplexerAcceptsTypedFramesOnly(text) {
+/**
+ * Payload crosses the boundary only as a TransferFrame, never as raw bytes.
+ *
+ * The LAN multiplexer declares the payload receive type beside itself; the pipe sibling returns
+ * that same shared type, so with `sharedPayloadType` it must instead construct it — either way
+ * exactly one typed frame crosses, and no raw-byte send exists in either file.
+ */
+function multiplexerAcceptsTypedFramesOnly(text, sharedPayloadType = false) {
+  const payloadTypeHolds = sharedPayloadType
+    ? /LanMultiplexedReceive\.Payload\(/.test(text)
+    : /class Payload\(val frame: TransferFrame\)/.test(text);
   return /fun sendPayloadFrame\(frame: TransferFrame\)/.test(text) &&
-    /class Payload\(val frame: TransferFrame\)/.test(text) &&
+    payloadTypeHolds &&
     !/fun sendPayload\s*\(\s*\w+\s*:\s*ByteArray/.test(text) &&
     !/sendPayloadBytes/.test(text);
 }
@@ -623,10 +666,15 @@ function constructsMultiplexer(path, text) {
   return path !== MULTIPLEXER_PATH && /LanMultiplexedRecordChannel\s*\(/.test(text);
 }
 
+/** The pipe sibling's construction sites, by the same rule. */
+function constructsPipeMultiplexer(path, text) {
+  return path !== PIPE_MULTIPLEXER_PATH && /PipeMultiplexedRecordChannel\s*\(/.test(text);
+}
+
 /** Only the transport module may name the multiplexer at all. */
 function outsideTransportNamesMultiplexer(path, text) {
   return !path.startsWith('transport-lan/') &&
-    /LanMultiplexedRecordChannel|LanMultiplexedReceive|LanMultiplexedSend/.test(text);
+    /LanMultiplexedRecordChannel|LanMultiplexedReceive|LanMultiplexedSend|PipeMultiplexedRecordChannel|MultiplexedRecordWire/.test(text);
 }
 
 
@@ -1384,6 +1432,22 @@ function selfTest() {
     outsideTransportNamesMultiplexer('app/src/main/kotlin/Ui.kt', 'val m: LanMultiplexedReceive\n'));
   check('self-test: a transport reference is allowed',
     !outsideTransportNamesMultiplexer(MULTIPLEXER_PATH, 'LanMultiplexedReceive\n'));
+  check('self-test: a pipe multiplexer construction site is caught',
+    constructsPipeMultiplexer('transport-lan/src/main/kotlin/app/morsecode/transport/lan/NearbyPeerDiscoveryProvider.kt',
+      'val m = PipeMultiplexedRecordChannel(p, c, l, r, k, e)\n'));
+  check('self-test: the pipe declaration file is not a construction site',
+    !constructsPipeMultiplexer(PIPE_MULTIPLEXER_PATH, 'internal class PipeMultiplexedRecordChannel(\n'));
+  check('self-test: an app reference to the pipe multiplexer is caught',
+    outsideTransportNamesMultiplexer('app/src/main/kotlin/Ui.kt', 'val m: PipeMultiplexedRecordChannel\n'));
+  check('self-test: a pipe write outside the arbiter is caught',
+    !multiplexerWritesWholeRecordsUnderOneLock('pump.writePlaintext(wire, 0, wire.size, 1)\n',
+      /pump\.writePlaintext\(/g, null));
+  check('self-test: a raw-byte payload send over the pipe is caught',
+    !multiplexerAcceptsTypedFramesOnly(
+      'fun sendPayloadFrame(frame: TransferFrame)\nfun sendPayload(bytes: ByteArray) = Unit\n', true));
+  check('self-test: a shared-type payload path passes the typed-frame rule',
+    multiplexerAcceptsTypedFramesOnly(
+      'fun sendPayloadFrame(frame: TransferFrame)\nval p = LanMultiplexedReceive.Payload(f)\n', true));
 
   check('self-test: a digest matches its own bytes',
     digestMatches(Buffer.from('payload'), createHash('sha256').update('payload').digest('hex')));
@@ -1852,7 +1916,7 @@ function verify() {
   const unexpectedPackageFiles = payloadPaths.filter((path) => !PAYLOAD_PACKAGE_FILES.has(path));
   const missingPackageFiles = [...PAYLOAD_PACKAGE_FILES].filter((path) => !payloadPaths.includes(path));
   check(
-    'the payload package holds exactly the seven approved files',
+    'the payload package holds exactly the eight approved files',
     unexpectedPackageFiles.length === 0 && missingPackageFiles.length === 0,
     [...unexpectedPackageFiles, ...missingPackageFiles.map((path) => `${path} (missing)`)].join(', '),
   );
@@ -1923,7 +1987,7 @@ function verify() {
     .map((f) => f.path);
   const unauthorizedImporters = importingFiles.filter((path) => !PAYLOAD_CHAIN_FILES.has(path));
   check(
-    'only the coordinator (and its gateway seam), the authority and the control channel import the payload package',
+    'only the coordinator (and its gateway seam), the authority and the control channels import the payload package',
     unauthorizedImporters.length === 0,
     unauthorizedImporters.join(', ') || importingFiles.map((p) => p.replace(/^.*\//, '')).join(', '),
   );
@@ -2026,8 +2090,10 @@ function verify() {
     .filter((f) => PAYLOAD_WIRE_TOKEN.test(f.text))
     .map((f) => f.path);
   check(
-    'the multiplexer is the only file outside the payload package that names the MPL1 format',
-    wireFiles.length === 1 && wireFiles[0] === MULTIPLEXER_PATH,
+    'the multiplexers are the only files outside the payload package that name the MPL1 format',
+    wireFiles.length === 2 &&
+      wireFiles.includes(MULTIPLEXER_PATH) &&
+      wireFiles.includes(PIPE_MULTIPLEXER_PATH),
     wireFiles.join(', ') || 'none',
   );
   const socketFiles = production
@@ -2077,48 +2143,67 @@ function verify() {
   );
   check('the milestone pins and the transfer-engine gate hold', milestonePinsHold(readiness));
 
-  // 6d. The multiplexer is one inert file: the only dispatcher of both magics, the only owner of
-  //     the shared stream, and constructed only by the transfer engine.
+  // 6d. Each multiplexer is one inert file: a dispatcher of both magics, the only owner of its
+  //     shared stream, and constructed only by its transfer engine. Two transports, two
+  //     multiplexers — the battery below applies to both, with the pump write standing where the
+  //     socket write stood.
   const muxSource = readFileSync(join(ROOT, MULTIPLEXER_PATH), 'utf8');
+  const pipeMuxSource = readFileSync(join(ROOT, PIPE_MULTIPLEXER_PATH), 'utf8');
   const dispatchers = production
     .filter((f) => multiplexerDispatchesOnBothMagics(f.text))
     .map((f) => f.path);
   check(
-    'exactly one production file dispatches on both the MSR1 and MPL1 magics',
-    dispatchers.length === 1 && dispatchers[0] === MULTIPLEXER_PATH,
+    'exactly the two multiplexer files dispatch on both the MSR1 and MPL1 magics',
+    dispatchers.length === 2 &&
+      dispatchers.includes(MULTIPLEXER_PATH) &&
+      dispatchers.includes(PIPE_MULTIPLEXER_PATH),
     dispatchers.join(', ') || 'none',
   );
   check(
-    'the multiplexer is internal and pinned to the control codec magic',
+    'each multiplexer is internal and pinned to the control codec magic',
     /^internal class LanMultiplexedRecordChannel\(/m.test(muxSource) &&
-      /byteArrayOf\(0x4D, 0x53, 0x52, 0x31\)/.test(muxSource),
+      /byteArrayOf\(0x4D, 0x53, 0x52, 0x31\)/.test(muxSource) &&
+      /^internal class PipeMultiplexedRecordChannel\(/m.test(pipeMuxSource) &&
+      /byteArrayOf\(0x4D, 0x53, 0x52, 0x31\)/.test(pipeMuxSource),
   );
-  check('the multiplexer has one receive entry point and no forward scan',
-    multiplexerHasSingleReader(muxSource));
-  check('the multiplexer consumes exactly four bytes before choosing a format',
-    multiplexerReadsFourBytePrefix(muxSource));
-  check('the multiplexer writes each record whole under the one arbiter',
-    multiplexerWritesWholeRecordsUnderOneLock(muxSource));
-  check('the multiplexer never retries a record once its nonce is spent',
-    multiplexerNeverRetriesAfterSeal(muxSource));
-  check('the multiplexer starts no detached reader or writer thread',
-    multiplexerStartsNoThread(muxSource));
-  check('control priority is bounded by a stated consecutive-write limit',
-    multiplexerHasBoundedControlPriority(muxSource));
-  check('payload crosses the boundary only as a typed TransferFrame',
-    multiplexerAcceptsTypedFramesOnly(muxSource));
-  check('exactly one MSC1 frame is decoded from one payload plaintext',
-    multiplexerDecodesExactlyOneMsc1(muxSource));
-  check('the multiplexer logs and persists nothing and redacts its diagnostics',
-    multiplexerTouchesNoStorageOrLogging(muxSource) && multiplexerDiagnosticsAreRedacted(muxSource));
+  check('each multiplexer has one receive entry point and no forward scan',
+    multiplexerHasSingleReader(muxSource) && multiplexerHasSingleReader(pipeMuxSource));
+  check('each multiplexer consumes exactly four bytes before choosing a format',
+    multiplexerReadsFourBytePrefix(muxSource) && multiplexerReadsFourBytePrefix(pipeMuxSource));
+  check('each multiplexer writes each record whole under the one arbiter',
+    multiplexerWritesWholeRecordsUnderOneLock(muxSource) &&
+      multiplexerWritesWholeRecordsUnderOneLock(pipeMuxSource, /pump\.writePlaintext\(/g, null));
+  check('each multiplexer never retries a record once its nonce is spent',
+    multiplexerNeverRetriesAfterSeal(muxSource) &&
+      multiplexerNeverRetriesAfterSeal(pipeMuxSource, /pump\.writePlaintext\(/g));
+  check('each multiplexer starts no detached reader or writer thread',
+    multiplexerStartsNoThread(muxSource) && multiplexerStartsNoThread(pipeMuxSource));
+  check('control priority is bounded by a stated consecutive-write limit in each multiplexer',
+    multiplexerHasBoundedControlPriority(muxSource) &&
+      multiplexerHasBoundedControlPriority(pipeMuxSource));
+  check('payload crosses each multiplexer boundary only as a typed TransferFrame',
+    multiplexerAcceptsTypedFramesOnly(muxSource) &&
+      multiplexerAcceptsTypedFramesOnly(pipeMuxSource, true));
+  check('exactly one MSC1 frame is decoded from one payload plaintext in each multiplexer',
+    multiplexerDecodesExactlyOneMsc1(muxSource) && multiplexerDecodesExactlyOneMsc1(pipeMuxSource));
+  check('each multiplexer logs and persists nothing and redacts its diagnostics',
+    multiplexerTouchesNoStorageOrLogging(muxSource) && multiplexerDiagnosticsAreRedacted(muxSource) &&
+      multiplexerTouchesNoStorageOrLogging(pipeMuxSource) &&
+      multiplexerDiagnosticsAreRedacted(pipeMuxSource));
 
   const multiplexerConstructions = production
     .filter((f) => constructsMultiplexer(f.path, f.text))
     .map((f) => f.path);
+  const pipeMultiplexerConstructions = production
+    .filter((f) => constructsPipeMultiplexer(f.path, f.text))
+    .map((f) => f.path);
   check(
-    'only the transfer engine constructs the multiplexer',
-    multiplexerConstructions.length === 1 && multiplexerConstructions[0] === PAYLOAD_ENGINE_PATH,
-    multiplexerConstructions.join(', ') || 'no construction site',
+    'only each transfer engine constructs its multiplexer',
+    multiplexerConstructions.length === 1 && multiplexerConstructions[0] === PAYLOAD_ENGINE_PATH &&
+      pipeMultiplexerConstructions.length === 1 &&
+      pipeMultiplexerConstructions[0] === PIPE_ENGINE_PATH,
+    [...multiplexerConstructions, ...pipeMultiplexerConstructions].join(', ') ||
+      'no construction site',
   );
   const outsideTransport = production
     .filter((f) => outsideTransportNamesMultiplexer(f.path, f.text))
@@ -2287,8 +2372,9 @@ function verify() {
     .map((f) => f.path);
   check(
     'only the transfer engine files and the app coordinator (and its gateway seam) compose the storage module with the transport module',
-    compositions.length === 4 &&
+    compositions.length === 5 &&
       compositions.includes(PAYLOAD_ENGINE_PATH) &&
+      compositions.includes(PIPE_ENGINE_PATH) &&
       compositions.includes(PAYLOAD_PORTS_PATH) &&
       compositions.includes('app/src/main/kotlin/app/morsecode/transfer/LanTransferCoordinator.kt') &&
       compositions.includes('app/src/main/kotlin/app/morsecode/transfer/LanTransferGateway.kt'),

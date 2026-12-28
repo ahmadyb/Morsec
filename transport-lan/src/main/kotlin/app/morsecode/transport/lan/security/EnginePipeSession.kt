@@ -132,8 +132,11 @@ internal class EngineBytePump(
                     }
                 }
                 SSLEngineResult.HandshakeStatus.NEED_TASK -> runDelegatedTasks()
-                SSLEngineResult.HandshakeStatus.NEED_UNWRAP,
-                SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN -> {
+                else -> {
+                    // NEED_UNWRAP, plus NEED_UNWRAP_AGAIN where the runtime knows that constant
+                    // (it is absent from this compile stub — the M10A feasibility harness proved
+                    // the else-form behaves identically on API 23, where the engine reports the
+                    // again-variant as NEED_UNWRAP). Any future unwrap variant lands here too.
                     // Poll only when the engine has told us buffered ciphertext is exhausted
                     // (underflow) or nothing is buffered at all. Polling unconditionally would
                     // park here for the whole remaining budget while flights already in hand

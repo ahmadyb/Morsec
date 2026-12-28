@@ -21,6 +21,7 @@ const P = {
   ports: 'core-transfer/src/main/kotlin/app/morsecode/core/transfer/runtime/SingleFilePorts.kt',
   engine: 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/payload/LanTransferEngine.kt',
   enginePorts: 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/payload/LanTransferPorts.kt',
+  pipeEngine: 'transport-lan/src/main/kotlin/app/morsecode/transport/lan/payload/PipeTransferEngine.kt',
   gate: 'core-transfer/src/main/kotlin/app/morsecode/core/transfer/session/SessionContracts.kt',
   readiness: 'core-model/src/main/kotlin/app/morsecode/core/model/FeatureReadiness.kt',
   schema1: 'core-data/schemas/app.morsecode.core.data.db.MorseDatabase/1.json',
@@ -40,8 +41,12 @@ const PIN = {
   // Milestone 10B checkpoint: transport-nearby production sources (envelope pipe, GMS seam) and
   // the transport-lan engine-pipe siblings joined the fingerprinted tree; the gate stays closed
   // (CURRENT_MILESTONE 9) until the atomic activation flip.
-  production: 'a1f382acf4511714ff4690bded6487406c2ff9e949d85113887d75035c32b6eb',
-  gate: 'ff33e9cdf67051ce95cf29ff18bd0c94e1b00112928525fe76e5929225343bd2',
+  // Milestone 10B phase 3 checkpoint: the Nearby discovery provider, the pipe multiplexer and
+  // pipe transfer engine siblings, and the generalised DiscoveryRequest transport field joined
+  // the fingerprinted tree. The gate pin moved only because SessionContracts.kt carries that
+  // field now; the payload gate itself is unchanged and still closed at milestone 9.
+  production: 'e6f22c420f6a3a5c51cfd818aa37811afc19908477d6b78fc4fa409a41fa2a0e',
+  gate: 'fd9e9d56a437a5239cff33a6d106de2fdb922cfad20b567b31d66def4612174f',
   readiness: 'c27d84871ce50b17ed89c69b83c4346bab6120e51e7a377939eda904ce313849',
   schema1: 'b0bca4243d2f0ba4631e3338e611d3bcaff8ba456de83b79ea0106ae187ac488',
   schema2: '7e6acfd9c03b0214dcaddc2f5d1ceb175588f5cfcf93cca5437617be24b2b074',
@@ -104,9 +109,10 @@ function providerAndFaultIsolation(files) {
 }
 function unchangedAndInert(files) {
   const runtime = text(files, P.runtime) + '\n' + text(files, P.ports);
-  // The runtime's only production callers are the two LAN transfer engine files.
+  // The runtime's only production callers are the LAN transfer engine files and, since Milestone
+  // 10B phase 3, the pipe engine sibling that attaches sessions to the same shared state machine.
   const outsideRuntime = [...files].filter(([path]) => productionPath(path) && path !== P.runtime && path !== P.ports &&
-    path !== P.engine && path !== P.enginePorts)
+    path !== P.engine && path !== P.enginePorts && path !== P.pipeEngine)
     .map(([, data]) => data.toString('utf8')).join('\n');
   return productionFingerprint(files) === PIN.production &&
     !/\b(?:LanMultiplexedRecordChannel|LanMultiplexedReceive|LanMultiplexedSend)\b|app\.morsecode\.transport\.|\bimport\s+java\.net\./.test(runtime) &&

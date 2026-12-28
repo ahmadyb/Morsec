@@ -256,6 +256,7 @@ public class LanPeerDiscoveryProvider(
             request.appVersion.isNotBlank() &&
             request.displayName.length <= MAX_DISPLAY_NAME_BYTES &&
             request.appVersion.length <= MAX_APP_VERSION_BYTES &&
+            request.transport == TransportKind.LAN &&
             TransportKind.LAN in capabilities.supportedTransports &&
             SessionFeature.CONTROL_HANDSHAKE in capabilities.features &&
             SessionFeature.FILE_PAYLOAD !in capabilities.features &&

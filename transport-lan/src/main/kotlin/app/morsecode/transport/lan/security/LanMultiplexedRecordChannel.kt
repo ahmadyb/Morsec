@@ -152,7 +152,7 @@ internal class LanMultiplexedRecordChannel(
     private val isCancelled: () -> Boolean = { false },
     /** Runs once, after the layers and the socket are closed. Best effort, never rethrown. */
     private val onTerminal: () -> Unit = {},
-) : AutoCloseable {
+) : MultiplexedRecordWire {
 
     private val closed = AtomicBoolean(false)
 
@@ -177,15 +177,15 @@ internal class LanMultiplexedRecordChannel(
 
     private var lastNowElapsedMillis: Long = -1L
 
-    fun isOpen(): Boolean = !closed.get()
+    override fun isOpen(): Boolean = !closed.get()
 
     /** Diagnostics only: the typed code that ended this channel, if any. Never sent on the wire. */
-    internal fun terminalCodeForDiagnostics(): String? = terminal.get()?.code?.id
+    override fun terminalCodeForDiagnostics(): String? = terminal.get()?.code?.id
 
     /** Diagnostics only: which record part the reader was last assembling. */
     @Volatile private var readStageForDiagnostics: String = "prefix"
 
-    internal fun diagnosticReadStage(): String = readStageForDiagnostics
+    override fun diagnosticReadStage(): String = readStageForDiagnostics
 
     // --- receive ---------------------------------------------------------------------------------
 
@@ -199,7 +199,7 @@ internal class LanMultiplexedRecordChannel(
      * expiry always caps it. When no deadline is supplied the call waits at most one control
      * read budget, so a record can never outlive the session that authorises it.
      */
-    fun receiveNext(
+    override fun receiveNext(
         deadlineElapsedMillis: Long = operationDeadlineMillis(),
     ): LanMultiplexedReceive = synchronized(readLock) {
         // The caller's deadline bounds how long we wait for a record to START. The moment its
@@ -417,7 +417,7 @@ internal class LanMultiplexedRecordChannel(
      * Writes one control record. The record types are the post-pairing set; key confirmation is not
      * one of them, because a confirmed session has already spent it.
      */
-    fun sendControl(type: SecureRecordType): LanMultiplexedSend {
+    override fun sendControl(type: SecureRecordType): LanMultiplexedSend {
         if (type !in CONTROL_RECORD_TYPES) {
             return LanMultiplexedSend.Refused(SessionFailure(SessionFailureCode.INVALID_REQUEST))
         }
@@ -444,7 +444,7 @@ internal class LanMultiplexedRecordChannel(
      * sequence, so failing here costs nothing. Sealing happens under ownership, which is what makes
      * the layer's sequence order identical to the stream's byte order.
      */
-    fun sendPayloadFrame(frame: TransferFrame): LanMultiplexedSend {
+    override fun sendPayloadFrame(frame: TransferFrame): LanMultiplexedSend {
         val encoded = try {
             FrameCodec.encode(frame)
         } catch (_: RuntimeException) {

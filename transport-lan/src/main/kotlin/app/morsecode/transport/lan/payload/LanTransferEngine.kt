@@ -53,6 +53,8 @@ import app.morsecode.transport.lan.security.LanMultiplexedReceive
 import app.morsecode.transport.lan.security.LanMultiplexedRecordChannel
 import app.morsecode.transport.lan.security.LanMultiplexedSend
 import app.morsecode.transport.lan.security.MonotonicSocketDeadline
+import app.morsecode.transport.lan.security.MultiplexedRecordWire
+import app.morsecode.transport.lan.security.TransferSessionDeadline
 import app.morsecode.transport.lan.security.SecureLanControlChannel
 import app.morsecode.transport.lan.security.SharedDeadlineScheduler
 import java.io.File
@@ -148,6 +150,22 @@ public fun lanSha256OfSource(source: TransferSource): Sha256Digest? {
         return null
     } finally {
         runCatching { reader.close() }
+    }
+}
+
+/**
+ * Adapts the one socket deadline to the surface the transfer session arms. The deadline fires
+ * its abortive socket close itself; the session only ever arms it and completes it.
+ */
+private class SocketTransferDeadline(
+    private val delegate: MonotonicSocketDeadline,
+) : TransferSessionDeadline {
+    override fun arm(onExpiry: () -> Unit) {
+        delegate.arm(onExpiry)
+    }
+
+    override fun complete() {
+        delegate.complete()
     }
 }
 
@@ -253,8 +271,17 @@ internal class LanTransferEngine(
             mux = channel
             val lease = LanTransferLease({ authority.isClosed() }, channel, clock, claimed.expiresAtElapsedMillis)
             val session = LanTransferSession(
-                authority = authority, capability = keys, socket = ownedSocket, mux = channel,
-                lease = lease, clock = clock, scheduler = scheduler,
+                authority = authority, capability = keys, mux = channel,
+                lease = lease,
+                deadline = SocketTransferDeadline(
+                    MonotonicSocketDeadline(
+                        label = "lan-transfer-authenticated-lifetime", socket = ownedSocket,
+                        budgetMillis = claimed.expiresAtElapsedMillis - now,
+                        monotonicMillis = clock::nowMillis, scheduler = scheduler,
+                    ),
+                ),
+                closeWire = { ownedSocket.close() },
+                clock = clock,
                 store = store, partialStore = partialStore, receivedDir = receivedDir,
                 logicalSessionId = keys.sessionId, expiresAtElapsedMillis = claimed.expiresAtElapsedMillis,
                 onControl = onControl, listener = listener,
@@ -316,8 +343,17 @@ internal class LanTransferEngine(
             mux = channel
             val lease = LanTransferLease({ false }, channel, clock, inputs.expiresAtElapsedMillis)
             val session = LanTransferSession(
-                authority = null, capability = keys, socket = ownedSocket, mux = channel,
-                lease = lease, clock = clock, scheduler = scheduler,
+                authority = null, capability = keys, mux = channel,
+                lease = lease,
+                deadline = SocketTransferDeadline(
+                    MonotonicSocketDeadline(
+                        label = "lan-transfer-authenticated-lifetime", socket = ownedSocket,
+                        budgetMillis = inputs.expiresAtElapsedMillis - now,
+                        monotonicMillis = clock::nowMillis, scheduler = scheduler,
+                    ),
+                ),
+                closeWire = { ownedSocket.close() },
+                clock = clock,
                 store = store, partialStore = partialStore, receivedDir = receivedDir,
                 logicalSessionId = keys.sessionId, expiresAtElapsedMillis = inputs.expiresAtElapsedMillis,
                 onControl = onControl, listener = listener,
@@ -390,11 +426,22 @@ public fun openLanTransferSession(
 public class LanTransferSession internal constructor(
     private val authority: AuthenticatedControlAuthority?,
     private val capability: LanPayloadKeySchedule,
-    private val socket: LanOwnedSocket,
-    private val mux: LanMultiplexedRecordChannel,
+    private val mux: MultiplexedRecordWire,
     private val lease: LanTransferLease,
+    /**
+     * The authenticated-lifetime deadline for this session's wire, already constructed by the
+     * engine that attached the session (socket deadline on LAN, pipe deadline on Nearby). The
+     * session arms it in [startDeadline] and completes it on every stop path; expiry closes the
+     * underlying transport, which releases the worker's blocked read.
+     */
+    private val deadline: TransferSessionDeadline,
+    /**
+     * The last physical close of the wire, shared with the deadline and the multiplexer. Called
+     * once at teardown, after the layers and capability are destroyed; every close underneath it
+     * is idempotent.
+     */
+    private val closeWire: () -> Unit,
     private val clock: MonotonicClock,
-    private val scheduler: DeadlineScheduler,
     private val store: TransferSnapshotStore,
     private val partialStore: AppPrivatePartialStore,
     private val receivedDir: File,
@@ -452,7 +499,6 @@ public class LanTransferSession internal constructor(
     private val pendingPauseIds = LinkedHashSet<TransferId>()
     private val sequence = AtomicLong(0L)
     @Volatile private var peerDone: Boolean = false
-    @Volatile private var deadline: MonotonicSocketDeadline? = null
     @Volatile private var worker: Thread? = null
 
     /**
@@ -476,14 +522,7 @@ public class LanTransferSession internal constructor(
     internal val muxReadStage: String get() = mux.diagnosticReadStage()
 
     internal fun startDeadline() {
-        val now = clock.nowMillis()
-        val socketDeadline = MonotonicSocketDeadline(
-            label = "lan-transfer-authenticated-lifetime", socket = socket,
-            budgetMillis = expiresAtElapsedMillis - now, monotonicMillis = clock::nowMillis,
-            scheduler = scheduler,
-        )
-        deadline = socketDeadline
-        socketDeadline.arm { requestStop() }
+        deadline.arm { requestStop() }
     }
 
     internal fun startWorker() {
@@ -540,7 +579,7 @@ public class LanTransferSession internal constructor(
     private fun requestStop() {
         if (stopping.compareAndSet(false, true)) {
             noteExit("stop_requested")
-            runCatching { deadline?.complete() }
+            runCatching { deadline.complete() }
             runCatching { mux.close() }
         }
     }
@@ -656,10 +695,10 @@ public class LanTransferSession internal constructor(
             runCatching { delivery.sourcePort?.close() }
             delivery.cleaned.set(true)
         }
-        runCatching { deadline?.complete() }
+        runCatching { deadline.complete() }
         runCatching { capability.close() }
         runCatching { authority?.close() }
-        runCatching { socket.close() }
+        runCatching { closeWire() }
     }
 
     private fun drainCommands() {

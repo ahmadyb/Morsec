@@ -182,12 +182,22 @@ public data class DiscoveryRequest(
     public val appVersion: String,
     public val protocolRange: ProtocolRange = ProtocolRange.CURRENT,
     public val capabilities: SessionCapabilities = SessionCapabilities.controlOnly(TransportKind.LAN),
+    /**
+     * The one transport this discovery run uses. The provider for that transport must be the one
+     * asked to start; a provider asked for any other transport refuses the request. Defaulting to
+     * LAN keeps every existing call site source-compatible; Nearby discovery passes NEARBY
+     * explicitly together with NEARBY control-only capabilities.
+     */
+    public val transport: TransportKind = TransportKind.LAN,
 ) {
     init {
         require(isSafeDisplayName(displayName)) { "local display name is invalid" }
         require(isSafeAppVersion(appVersion)) { "local app version is invalid" }
-        require(TransportKind.LAN in capabilities.supportedTransports) {
-            "LAN discovery capabilities must include LAN"
+        require(transport == TransportKind.LAN || transport == TransportKind.NEARBY) {
+            "discovery transport is not a peer transport"
+        }
+        require(transport in capabilities.supportedTransports) {
+            "discovery transport is not included in the advertised capabilities"
         }
         require(SessionFeature.FILE_PAYLOAD !in capabilities.features &&
             SessionFeature.RESUME !in capabilities.features &&
