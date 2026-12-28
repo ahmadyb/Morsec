@@ -78,10 +78,11 @@ class NearbyAdvertisedNameTest {
 
     @Test
     fun surrogatePairAtTruncationBoundaryIsNotSplit() {
-        // Fill the name with single-unit characters, then an emoji (surrogate pair) straddling
-        // wherever the cap lands: the encoded name must still parse, and the parsed name must
-        // contain no dangling surrogate.
-        val name = "N".repeat(60) + "🚀" + "tail".repeat(20)
+        // The name is exactly 96 UTF-8 bytes (79 single-byte chars, one 4-byte emoji, 13 tail
+        // bytes), so it is a valid profile name; with this profile's 48-char encoding prefix the
+        // 128-char cap truncates at 80 name chars — right after the emoji's high surrogate. The
+        // encoder must drop the dangling half rather than emit an unparseable name.
+        val name = "N".repeat(79) + "🚀" + "T".repeat(13)
         val encoded = encodeNearbyAdvertisedName(profile(displayName = name))
         assertTrue(encoded.length <= 128)
         val parsed = parseNearbyAdvertisedName(encoded)
