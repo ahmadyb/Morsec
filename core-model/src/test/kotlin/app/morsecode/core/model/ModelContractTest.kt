@@ -204,8 +204,8 @@ class ModelContractTest {
     }
 
     @Test
-    fun `the current milestone is nine and the LAN transfer and broadcast areas are live`() {
-        assertEquals(9, FeatureReadiness.CURRENT_MILESTONE)
+    fun `the current milestone is ten and the LAN, Nearby and broadcast areas are live`() {
+        assertEquals(10, FeatureReadiness.CURRENT_MILESTONE)
         assertTrue(FeatureReadiness.isAvailable(FeatureArea.ONBOARDING))
         assertTrue(FeatureReadiness.isAvailable(FeatureArea.SETTINGS))
         assertTrue(FeatureReadiness.isAvailable(FeatureArea.FILE_BROWSING))
@@ -216,11 +216,13 @@ class ModelContractTest {
         assertTrue(FeatureReadiness.isAvailable(FeatureArea.BACKGROUND_SERVICE))
         // The sessions/broadcast milestone: multi-recipient fan-out is real...
         assertTrue(FeatureReadiness.isAvailable(FeatureArea.SESSIONS_AND_BROADCAST))
-        // ...while Nearby, media and WebShare stay honestly gated.
-        assertFalse(FeatureReadiness.isAvailable(FeatureArea.NEARBY_TRANSPORT))
+        // The Nearby milestone: the second discovery transport and its Doctor check are real...
+        assertTrue(FeatureReadiness.isAvailable(FeatureArea.NEARBY_TRANSPORT))
+        assertTrue(FeatureReadiness.isAvailable(FeatureArea.DOCTOR_NEARBY))
+        // ...while media and WebShare stay honestly gated.
         assertFalse(FeatureReadiness.isAvailable(FeatureArea.WEBSHARE_SERVER))
         assertFalse(FeatureReadiness.isAvailable(FeatureArea.MEDIA_PLAYBACK))
-        assertFalse("the product is not complete at milestone nine", FeatureReadiness.isComplete())
+        assertFalse("the product is not complete at milestone ten", FeatureReadiness.isComplete())
         assertTrue(FeatureReadiness.gated.isNotEmpty())
         // Gated areas must be listed in delivery order so the report is readable.
         val milestones = FeatureReadiness.gated.map { it.deliveredInMilestone }
