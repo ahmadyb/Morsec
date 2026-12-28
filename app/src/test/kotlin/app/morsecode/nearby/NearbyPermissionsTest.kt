@@ -33,9 +33,10 @@ class NearbyPermissionsTest {
 
     @Test
     fun mergedManifestDeclaresTheFullNearbyPermissionSet() {
+        @Suppress("DEPRECATION")
         val info = context.packageManager.getPackageInfo(
             context.packageName,
-            PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+            PackageManager.GET_PERMISSIONS,
         )
         val declared = info.requestedPermissions.orEmpty().toSet()
         val required = setOf(
